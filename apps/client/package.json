@@ -1,0 +1,20 @@
+{
+  "name": "@eclipsed/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@colyseus/sdk": "^0.18.10",
+    "@eclipsed/rules": "*",
+    "phaser": "^4.3.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.3"
+  }
+}

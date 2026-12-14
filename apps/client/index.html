@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Eclipsed</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #05070d; color: #d8deea; font-family: system-ui, sans-serif; overflow: hidden; }
+      #game { position: fixed; inset: 0; }
+      #lobby { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 40%, #121a2e, #05070d 70%); }
+      #lobby.show { display: flex; }
+      .card { width: min(360px, 90vw); padding: 28px; border: 1px solid #2a3550; border-radius: 12px; background: #0b1120e6; }
+      h1 { margin: 0 0 4px; font-size: 28px; letter-spacing: 0.08em; }
+      p { margin: 0 0 20px; color: #8b97b0; font-size: 14px; }
+      label { display: block; font-size: 13px; color: #8b97b0; margin-bottom: 6px; }
+      input { box-sizing: border-box; width: 100%; padding: 10px 12px; font-size: 16px; color: #e8ecf4; background: #05070d; border: 1px solid #2a3550; border-radius: 8px; }
+      button { margin-top: 16px; width: 100%; padding: 11px; font-size: 16px; font-weight: 600; color: #05070d; background: #e8c547; border: 0; border-radius: 8px; cursor: pointer; }
+      button:disabled { opacity: 0.5; cursor: default; }
+      #lobby-error { min-height: 18px; margin-top: 12px; color: #ff8a80; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <div id="game"></div>
+    <div id="lobby">
+      <form class="card" id="lobby-form">
+        <h1>ECLIPSED</h1>
+        <p id="lobby-text">Start a new game and send the link to your friends.</p>
+        <label for="name">Your name</label>
+        <input id="name" maxlength="24" autocomplete="nickname" required />
+        <button id="lobby-button" type="submit">Create game</button>
+        <div id="lobby-error"></div>
+      </form>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

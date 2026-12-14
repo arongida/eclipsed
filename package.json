@@ -1,0 +1,24 @@
+{
+  "name": "eclipsed",
+  "private": true,
+  "description": "An Eclipse-inspired online 4X for playing with friends, async-first.",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run build -w @eclipsed/rules && concurrently -k -n rules,server,client -c blue,green,magenta \"npm run dev -w @eclipsed/rules\" \"npm run dev -w @eclipsed/server\" \"npm run dev -w @eclipsed/client\"",
+    "build": "npm run build -w @eclipsed/rules && npm run build -w @eclipsed/server && npm run build -w @eclipsed/client",
+    "start": "npm run start -w @eclipsed/server",
+    "test": "npm run build -w @eclipsed/rules && npm test -w @eclipsed/rules && npm test -w @eclipsed/server",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
