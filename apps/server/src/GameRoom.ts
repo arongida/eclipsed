@@ -1,5 +1,5 @@
 import { Room, type Client } from '@colyseus/core';
-import { activePlayer, applyMove, viewFor, type GameState, type Move } from '@eclipsed/rules';
+import { SCHEMA_VERSION, activePlayer, applyMove, viewFor, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
 import { isValidToken, publicIdFromToken } from './identity.js';
 import { services } from './services.js';
 
@@ -41,6 +41,7 @@ export class GameRoom extends Room {
   async onCreate(options: JoinOptions) {
     const state = await services.store.load(String(options.gameId ?? ''));
     if (!state) throw new Error('Game not found.');
+    if (state.schemaVersion !== SCHEMA_VERSION) throw new Error('This game was made with an older version of Eclipsed.');
     this.game = state;
     console.log(`[room] opened game ${state.id} (v${state.version}, ${state.status})`);
   }
@@ -110,21 +111,67 @@ function playerOf(client: Client): string {
   return (client.userData as UserData | undefined)?.playerId ?? '';
 }
 
+const RESOURCE_NAMES = ['money', 'science', 'materials'] as const;
+
+function int(v: unknown): number | null {
+  const n = Number(v);
+  return Number.isInteger(n) ? n : null;
+}
+
+function hexOf(v: unknown): { q: number; r: number } | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  const q = int(o.q);
+  const r = int(o.r);
+  return q === null || r === null ? null : { q, r };
+}
+
+function resourceOf(v: unknown): (typeof RESOURCE_NAMES)[number] | null {
+  return RESOURCE_NAMES.find((r) => r === v) ?? null;
+}
+
 /** Never trust the shape of what a client sends. */
 export function parseMove(payload: unknown): Move | null {
   if (!payload || typeof payload !== 'object') return null;
   const m = payload as Record<string, unknown>;
   switch (m.type) {
     case 'start':
-      return { type: 'start' };
     case 'pass':
-      return { type: 'pass' };
+    case 'discardSector':
+      return { type: m.type };
     case 'join':
       return { type: 'join', name: String(m.name ?? '') };
     case 'explore': {
-      const q = Number(m.q);
-      const r = Number(m.r);
-      return Number.isInteger(q) && Number.isInteger(r) ? { type: 'explore', q, r } : null;
+      const h = hexOf(m);
+      return h ? { type: 'explore', ...h } : null;
+    }
+    case 'placeSector': {
+      const rotation = int(m.rotation);
+      return rotation === null ? null : { type: 'placeSector', rotation, takeControl: m.takeControl === true };
+    }
+    case 'influence': {
+      if (!Array.isArray(m.steps) || m.steps.length > 4) return null;
+      const steps: InfluenceStep[] = [];
+      for (const raw of m.steps as unknown[]) {
+        const st = (raw ?? {}) as Record<string, unknown>;
+        const from = st.from === 'track' ? 'track' : hexOf(st.from);
+        const to = st.to === 'track' ? 'track' : hexOf(st.to);
+        if (!from || !to) return null;
+        steps.push({ from, to });
+      }
+      return { type: 'influence', steps };
+    }
+    case 'colonize': {
+      const h = hexOf(m);
+      const planet = int(m.planet);
+      const cube = resourceOf(m.cube);
+      return h && planet !== null && cube ? { type: 'colonize', ...h, planet, cube } : null;
+    }
+    case 'trade': {
+      const from = resourceOf(m.from);
+      const to = resourceOf(m.to);
+      const amount = int(m.amount);
+      return from && to && amount !== null ? { type: 'trade', from, to, amount } : null;
     }
     default:
       return null;

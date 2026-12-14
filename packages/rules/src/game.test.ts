@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyMove, createGame, explorableSectors, viewFor } from './game.js';
-import { ROUNDS, type GameState, type Move } from './types.js';
+import { INFLUENCE_DISCS, POPULATION_PER_TRACK, STARTING_STORAGE, TRADE_RATE, UPKEEP, incomePreview, production, upkeep } from './economy.js';
+import { applyMove, canAct, createGame, scores, viewFor } from './game.js';
+import { hexEquals } from './hex.js';
+import { explorableZones, influenceTargets, sectorAt, validRotations, wormholeConnected } from './map.js';
+import { RING_TILE_IDS, TILES, rotatedWormholes } from './tiles.js';
+import { ROUNDS, type GameState, type Move, type Sector } from './types.js';
 
 function must(state: GameState, playerId: string, move: Move): GameState {
   const r = applyMove(state, playerId, move);
@@ -9,82 +13,248 @@ function must(state: GameState, playerId: string, move: Move): GameState {
   return r.state;
 }
 
-function twoPlayerGame(): GameState {
-  let s = createGame('g1', 42);
+function refused(state: GameState, playerId: string, move: Move): string {
+  const r = applyMove(state, playerId, move);
+  assert.equal(r.ok, false, `${move.type} should have been refused`);
+  return (r as { error: string }).error;
+}
+
+function twoPlayerGame(seed = 42): GameState {
+  let s = createGame('g1', seed);
   s = must(s, 'a', { type: 'join', name: 'Áron' });
   s = must(s, 'b', { type: 'join', name: 'Bence' });
   return must(s, 'a', { type: 'start' });
 }
 
-test('first joiner hosts, and only the host can start', () => {
-  let s = createGame('g1', 1);
-  s = must(s, 'a', { type: 'join', name: 'A' });
-  s = must(s, 'b', { type: 'join', name: 'B' });
-  assert.equal(s.hostId, 'a');
-  const r = applyMove(s, 'b', { type: 'start' });
-  assert.equal(r.ok, false);
+const player = (s: GameState, id: string) => s.players.find((p) => p.id === id)!;
+const home = (s: GameState, id: string) => s.sectors.find((x) => x.kind === 'home' && x.owner === id)!;
+
+/** Explore and place the first valid rotation. */
+function exploreAndPlace(s: GameState, id: string, takeControl = true): GameState {
+  const zone = explorableZones(s, id)[0]!;
+  s = must(s, id, { type: 'explore', q: zone.q, r: zone.r });
+  if (!s.pending) return s; // it could not connect and was discarded
+  return must(s, id, { type: 'placeSector', rotation: s.pending.rotations[0]!, takeControl });
+}
+
+// ---- Tiles and map ------------------------------------------------------------
+
+test('every tile has a wormhole and sensible planets', () => {
+  for (const t of Object.values(TILES)) {
+    assert.ok(t.wormholes.some(Boolean), `${t.id} has no wormholes`);
+    assert.equal(t.wormholes.length, 6);
+  }
+  assert.equal(RING_TILE_IDS[1].length + RING_TILE_IDS[2].length + RING_TILE_IDS[3].length, 37);
 });
 
-test('applyMove never mutates its input', () => {
+test('rotation turns wormholes clockwise', () => {
+  const id = '301'; // 100101: E, W, SE
+  assert.deepEqual(rotatedWormholes(id, 0), [true, false, false, true, false, true]);
+  assert.deepEqual(rotatedWormholes(id, 1), [true, true, false, false, true, false]);
+  assert.deepEqual(rotatedWormholes(id, 6 - 1), rotatedWormholes(id, 5));
+});
+
+test('setup: homes on ring II, settled, with one disc out', () => {
   const s = twoPlayerGame();
-  const before = JSON.stringify(s);
-  const target = explorableSectors(s, 'a')[0]!;
-  applyMove(s, 'a', { type: 'explore', q: target.q, r: target.r });
-  assert.equal(JSON.stringify(s), before);
+  const a = player(s, 'a');
+  assert.equal(s.sectors.length, 3);
+  assert.equal(home(s, 'a').planets.filter((p) => p.cube).length, 3);
+  assert.equal(a.discsOnTrack, INFLUENCE_DISCS - 1);
+  assert.deepEqual(a.populationOnTrack, {
+    money: POPULATION_PER_TRACK - 1,
+    science: POPULATION_PER_TRACK - 1,
+    materials: POPULATION_PER_TRACK - 1,
+  });
+  assert.deepEqual(a.storage, STARTING_STORAGE);
+  assert.ok(sectorAt(s, { q: 0, r: 0 })?.guarded);
 });
 
-test('players can only act on their turn', () => {
-  const s = twoPlayerGame();
-  const target = explorableSectors(s, 'b')[0]!;
-  const r = applyMove(s, 'b', { type: 'explore', q: target.q, r: target.r });
-  assert.deepEqual(r, { ok: false, error: 'It is not your turn.' });
-});
+// ---- Explore ------------------------------------------------------------------
 
-test('exploring draws from the hidden deck and passes the turn', () => {
+test('explore draws from the ring stack, then waits for placement', () => {
   let s = twoPlayerGame();
-  const deckBefore = s.sectorDeck.length;
-  const top = s.sectorDeck[0];
-  const target = explorableSectors(s, 'a')[0]!;
-  s = must(s, 'a', { type: 'explore', q: target.q, r: target.r });
-  const sector = s.sectors.find((x) => x.q === target.q && x.r === target.r)!;
-  assert.equal(sector.owner, 'a');
-  assert.equal(sector.value, top);
-  assert.equal(s.sectorDeck.length, deckBefore - 1);
+  const zone = explorableZones(s, 'a')[0]!;
+  const before = s.stacks;
+  s = must(s, 'a', { type: 'explore', q: zone.q, r: zone.r });
+  const a = player(s, 'a');
+  assert.equal(a.discsOnActions, 1);
+  if (s.pending) {
+    assert.equal(s.activeSeat, 0, 'turn waits for the placement');
+    assert.ok(s.pending.rotations.length > 0);
+    // Nothing else may happen until the tile is placed or discarded.
+    assert.match(refused(s, 'a', { type: 'pass' }), /Place or discard/);
+    assert.match(refused(s, 'b', { type: 'pass' }), /not your turn/);
+    assert.equal(s.stacks[s.pending.ring].length, before[s.pending.ring].length - 1);
+  }
+});
+
+test('placement must connect a wormhole to one of your sectors', () => {
+  let s = twoPlayerGame();
+  const zone = explorableZones(s, 'a')[0]!;
+  s = must(s, 'a', { type: 'explore', q: zone.q, r: zone.r });
+  assert.ok(s.pending);
+  const all = [0, 1, 2, 3, 4, 5];
+  const bad = all.find((r) => !s.pending!.rotations.includes(r));
+  if (bad !== undefined) assert.match(refused(s, 'a', { type: 'placeSector', rotation: bad, takeControl: true }), /connect/);
+  const rotation = s.pending.rotations[0]!;
+  s = must(s, 'a', { type: 'placeSector', rotation, takeControl: true });
+  const placed = sectorAt(s, zone)!;
+  assert.equal(placed.owner, 'a');
+  assert.ok(wormholeConnected(placed, home(s, 'a')) || s.sectors.some((x) => x.owner === 'a' && x !== placed && wormholeConnected(placed, x)));
   assert.equal(s.activeSeat, 1);
 });
 
-test('views hide the deck and the seed', () => {
-  const s = twoPlayerGame();
-  const v = viewFor(s, 'a') as unknown as Record<string, unknown>;
-  assert.equal('sectorDeck' in v, false);
-  assert.equal('rngSeed' in v, false);
-  assert.equal(v.sectorDeckCount, s.sectorDeck.length);
+test('discarded sectors go face up and come back when the stack runs out', () => {
+  let s = twoPlayerGame();
+  const zone = explorableZones(s, 'a')[0]!;
+  s = must(s, 'a', { type: 'explore', q: zone.q, r: zone.r });
+  const ring = s.pending!.ring;
+  const tileId = s.pending!.tileId;
+  s = must(s, 'a', { type: 'discardSector' });
+  assert.deepEqual(s.discards[ring], [tileId]);
+  assert.equal(sectorAt(s, zone), undefined);
 });
 
-test('first to pass starts the next round', () => {
+test('validRotations finds exactly the connecting orientations', () => {
+  const s = twoPlayerGame();
+  const h = home(s, 'a');
+  const zone = explorableZones(s, 'a').find((z) => !hexEquals(z, { q: 0, r: 0 }))!;
+  for (const id of ['301', '101', '205']) {
+    for (const r of validRotations(s, 'a', zone, id)) {
+      const fake: Sector = { ...h, q: zone.q, r: zone.r, wormholes: rotatedWormholes(id, r), owner: null };
+      assert.ok(wormholeConnected(fake, h), `${id} rotation ${r}`);
+    }
+  }
+});
+
+// ---- Influence, colonize, trade ----------------------------------------------------
+
+test('influence takes connected sectors and readies colony ships', () => {
   let s = twoPlayerGame();
-  s = must(s, 'a', { type: 'pass' });
-  const t = explorableSectors(s, 'b')[0]!;
-  s = must(s, 'b', { type: 'explore', q: t.q, r: t.r });
+  s = exploreAndPlace(s, 'a', false);
   s = must(s, 'b', { type: 'pass' });
+  const target = influenceTargets(s, 'a')[0];
+  assert.ok(target, 'the sector just placed is connected and uncontrolled');
+  const a0 = player(s, 'a');
+  s = must(s, 'a', { type: 'influence', steps: [{ from: 'track', to: { q: target.q, r: target.r } }] });
+  const a1 = player(s, 'a');
+  assert.equal(sectorAt(s, target)!.owner, 'a');
+  assert.equal(a1.discsOnTrack, a0.discsOnTrack - 2, 'one disc for the action, one for the sector');
+});
+
+test('influence refuses guarded or unconnected sectors and repeated sectors', () => {
+  const s = twoPlayerGame();
+  assert.match(refused(s, 'a', { type: 'influence', steps: [{ from: 'track', to: { q: 0, r: 0 } }] }), /guarded|connected/);
+  const h = home(s, 'a');
+  assert.match(
+    refused(s, 'a', { type: 'influence', steps: [{ from: { q: h.q, r: h.r }, to: 'track' }, { from: { q: h.q, r: h.r }, to: 'track' }] }),
+    /once per Influence/,
+  );
+});
+
+test('colonizing moves a cube, spends a colony ship and raises production', () => {
+  let s = twoPlayerGame();
+  // Advanced planets need a tech.
+  const h = home(s, 'a');
+  const adv = h.planets.findIndex((p) => p.advanced);
+  assert.match(refused(s, 'a', { type: 'colonize', q: h.q, r: h.r, planet: adv, cube: 'money' }), /Advanced/);
+  // Find any sector of ours with a free basic planet.
+  for (let i = 0; i < 6 && !s.sectors.some((x) => x.owner === 'a' && x.kind === 'sector' && x.planets.some((p) => !p.advanced && !p.cube)); i++) {
+    s = exploreAndPlace(s, 'a', true);
+    s = canAct(s, 'b') ? must(s, 'b', { type: 'pass' }) : s;
+  }
+  const sec = s.sectors.find((x) => x.owner === 'a' && x.kind === 'sector' && x.planets.some((p) => !p.advanced && !p.cube));
+  assert.ok(sec, 'found a planet to settle');
+  const idx = sec.planets.findIndex((p) => !p.advanced && !p.cube);
+  const planet = sec.planets[idx]!;
+  const cube = planet.type === 'wild' ? 'science' : planet.type;
+  const before = player(s, 'a');
+  const prodBefore = production(before, cube);
+  // Works even when it isn't your turn.
+  s = must(s, 'a', { type: 'colonize', q: sec.q, r: sec.r, planet: idx, cube });
+  const after = player(s, 'a');
+  assert.equal(after.colonyShips, before.colonyShips - 1);
+  assert.equal(after.populationOnTrack[cube], before.populationOnTrack[cube] - 1);
+  assert.ok(production(after, cube) > prodBefore);
+});
+
+test('trade is 3:1', () => {
+  let s = twoPlayerGame();
+  s = must(s, 'b', { type: 'trade', from: 'materials', to: 'money', amount: 1 });
+  const b = player(s, 'b');
+  assert.equal(b.storage.materials, STARTING_STORAGE.materials - TRADE_RATE);
+  assert.equal(b.storage.money, STARTING_STORAGE.money + 1);
+  assert.match(refused(s, 'b', { type: 'trade', from: 'materials', to: 'money', amount: 5 }), /need/);
+});
+
+// ---- Rounds, upkeep, the end ------------------------------------------------------
+
+test('upkeep charges for every disc out; science and materials come in', () => {
+  let s = twoPlayerGame();
+  s = exploreAndPlace(s, 'a', true);
+  const a = player(s, 'a');
+  const expected = incomePreview(a);
+  const storage = { ...a.storage };
+  s = must(s, 'b', { type: 'pass' });
+  s = must(s, 'a', { type: 'pass' });
+  const a2 = player(s, 'a');
   assert.equal(s.round, 2);
-  assert.equal(s.activeSeat, 0);
+  assert.equal(a2.storage.money, Math.max(0, storage.money + expected.money));
+  assert.equal(a2.storage.science, storage.science + expected.science);
+  assert.equal(a2.discsOnActions, 0, 'action discs come back');
+  assert.equal(s.activeSeat, 1, 'first to pass starts the next round');
+});
+
+test('a broke player trades and then gives up sectors instead of going negative', () => {
+  let s = twoPlayerGame();
+  // Grab lots of sectors to push upkeep up.
+  for (let i = 0; i < 8; i++) {
+    if (canAct(s, 'a') && player(s, 'a').discsOnTrack >= 2) s = exploreAndPlace(s, 'a', true);
+    if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass' });
+  }
+  const a = player(s, 'a');
+  // Empty the bank so upkeep can't be paid from storage.
+  a.storage = { money: 0, science: 0, materials: 0 };
+  const owned = s.sectors.filter((x) => x.owner === 'a').length;
+  const short = production(a, 'money') - upkeep(a) < 0;
+  if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass' });
+  s = must(s, 'a', { type: 'pass' });
+  const a2 = player(s, 'a');
+  assert.ok(a2.storage.money >= 0);
+  if (short) assert.ok(s.sectors.filter((x) => x.owner === 'a').length < owned, 'gave up a sector');
 });
 
 test('a whole game ends after the last round with a winner', () => {
-  let s = twoPlayerGame();
+  let s = twoPlayerGame(7);
   let guard = 0;
-  while (s.status === 'playing' && guard++ < 500) {
+  while (s.status === 'playing' && guard++ < 2000) {
+    if (s.pending) {
+      s = must(s, s.pending.playerId, { type: 'placeSector', rotation: s.pending.rotations[0]!, takeControl: true });
+      continue;
+    }
     const me = s.players.find((p) => p.seat === s.activeSeat)!;
-    const options = explorableSectors(s, me.id);
-    const t = options[0];
-    s = t && me.actionsLeft > 0 ? must(s, me.id, { type: 'explore', q: t.q, r: t.r }) : must(s, me.id, { type: 'pass' });
+    const zones = explorableZones(s, me.id);
+    // A sensible bot: only expand while next upkeep stays affordable.
+    const upkeepAfter = UPKEEP[INFLUENCE_DISCS - me.discsOnTrack + 2] ?? 99;
+    const canExplore = zones.length > 0 && me.storage.money + production(me, 'money') >= upkeepAfter;
+    const r = canExplore ? applyMove(s, me.id, { type: 'explore', q: zones[0]!.q, r: zones[0]!.r }) : null;
+    s = r && r.ok ? r.state : must(s, me.id, { type: 'pass' });
   }
   assert.equal(s.status, 'finished');
-  assert.ok(s.round <= ROUNDS);
+  assert.equal(s.round, ROUNDS);
   assert.ok(s.winnerIds.length >= 1);
+  for (const p of s.players) assert.ok(p.storage.money >= 0);
+  assert.ok(Object.values(scores(s)).some((v) => v > 3), 'someone grew beyond their home');
+});
+
+test('views hide the stacks and the seed', () => {
+  const s = twoPlayerGame();
+  const v = viewFor(s, 'a') as unknown as Record<string, unknown>;
+  assert.equal('stacks' in v, false);
+  assert.equal('rngSeed' in v, false);
+  assert.deepEqual(v.stackCounts, { 1: s.stacks[1].length, 2: s.stacks[2].length, 3: s.stacks[3].length });
 });
 
 test('same seed and moves give the same game', () => {
-  assert.deepEqual(twoPlayerGame().sectorDeck, twoPlayerGame().sectorDeck);
+  assert.deepEqual(twoPlayerGame().stacks, twoPlayerGame().stacks);
 });

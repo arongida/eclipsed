@@ -2,7 +2,18 @@
 
 An online 4X inspired by the board game *Eclipse*, made for playing with friends over days: take your turn when you have a minute, and the game waits for everyone else.
 
-So far: players join from a link, take turns exploring a hex galaxy over 8 rounds, the game survives everyone leaving and the server restarting, and players get told when it's their turn (Discord, email, browser push).
+So far: players join from a link and play 8 rounds of exploring and expanding, with Eclipse's economy; the game survives everyone leaving and the server restarting; and players get told when it's their turn (Discord, email, browser push).
+
+## How a round plays
+
+- **Actions, one per turn.** Each action takes an influence disc off your track, and every disc off the track raises your upkeep. When you can't (or don't want to) act any more, pass. The first to pass starts the next round.
+  - **Explore:** pick an empty zone next to one of your sectors and draw a sector from that ring's stack (I inner, II middle, III outer). Turn it so a wormhole meets a wormhole of yours, then place it (and take control with another disc) or discard it.
+  - **Influence:** up to 2 times, put a disc on an uncontrolled sector connected to yours by a wormhole, or take a disc back from one of your sectors. Also readies up to 2 colony ships.
+- **Any time in the action phase, not just on your turn:** use colony ships to move population cubes onto planets in your sectors (more cubes off a track = more production), and trade any resource 3:1.
+- **End of round:** pay upkeep from money production plus storage, then collect science and materials. If you can't pay, the game trades your other resources 3:1 for you, then gives up your cheapest sectors. Discs on actions come back and colony ships are readied.
+- **Scoring:** after round 8, the VP of the sectors you control. Ships, combat, research and the Galactic Center come in step 4.
+
+The tile set and all numbers (production, upkeep, starting resources) are this project's own, tuned to keep Eclipse's feel; they live in `packages/rules/src/tiles.ts` and `economy.ts`.
 
 ## How it fits together
 
@@ -95,7 +106,7 @@ Keep the app on **one machine** (`--ha=false`). Colyseus keeps open rooms in mem
 
 1. **Skeleton:** rooms, turns, saving, restart-safe. ✅
 2. **Turn notifications:** Discord channel webhook with @mentions, email, browser push. ✅
-3. **Galaxy & economy:** real sector tiles, influence discs, upkeep, population tracks.
+3. **Galaxy & economy:** ringed sector stacks, wormholes, influence discs, upkeep, population tracks, colony ships, trade. ✅
 4. **Ships & combat:** research, blueprints, build/move, combat on the server with an animated replay.
 5. **Full round loop:** reactions, upkeep and cleanup, scoring.
 6. **Depth & polish:** alien species, rare techs, diplomacy, discoveries, art.

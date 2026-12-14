@@ -11,7 +11,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, type Room } from '@colyseus/sdk';
-import { explorableSectors, type PlayerView } from '@eclipsed/rules';
+import { explorableZones, type PlayerView } from '@eclipsed/rules';
 
 const port = 2600 + Math.floor(Math.random() * 300);
 const url = `http://127.0.0.1:${port}`;
@@ -87,15 +87,21 @@ test('a game survives everyone leaving and a server restart', async () => {
     // Bence cannot move on Áron's turn.
     const aId = started.you!;
     const bId = started.players.find((p) => p.id !== aId)!.id;
-    const bTarget = explorableSectors(started, bId)[0]!;
+    const bTarget = explorableZones(started, bId)[0]!;
     b.room.send('move', { type: 'explore', q: bTarget.q, r: bTarget.r });
     await until(() => (b.errors.length >= 2 ? b.errors[1] : undefined), 'out-of-turn refusal');
     assert.equal(b.errors[1], 'It is not your turn.');
 
-    const aTarget = explorableSectors(started, aId)[0]!;
+    // Explore, then place the drawn sector (or discard it if it can't connect).
+    const aTarget = explorableZones(started, aId)[0]!;
     a.room.send('move', { type: 'explore', q: aTarget.q, r: aTarget.r });
-    const afterA = await until(() => latest(b.views, (v) => v.activeSeat === 1), "Bence's turn");
-    assert.equal(afterA.sectors.find((s) => s.q === aTarget.q && s.r === aTarget.r)?.owner, aId);
+    const drawn = await until(() => latest(a.views, (v) => v.version > started.version), 'explored tile');
+    if (drawn.pending) {
+      assert.ok(drawn.pending.rotations.length > 0);
+      a.room.send('move', { type: 'placeSector', rotation: drawn.pending.rotations[0], takeControl: true });
+    }
+    const afterA = await until(() => latest(b.views, (v) => v.activeSeat === 1 && !v.pending), "Bence's turn");
+    if (drawn.pending) assert.equal(afterA.sectors.find((s) => s.q === aTarget.q && s.r === aTarget.r)?.owner, aId);
 
     // Everyone leaves, then the server goes down.
     await a.room.leave();
@@ -113,8 +119,7 @@ test('a game survives everyone leaving and a server restart', async () => {
     assert.equal(restored.you, bId);
     assert.ok(!JSON.stringify(restored).includes(B), 'the secret token must never reach a view');
 
-    const next = explorableSectors(restored, bId)[0]!;
-    b2.room.send('move', { type: 'explore', q: next.q, r: next.r });
+    b2.room.send('move', { type: 'pass' });
     const afterB = await until(() => latest(b2.views, (v) => v.version === restored.version + 1), "Bence's move");
     assert.equal(afterB.activeSeat, 0);
   } finally {
