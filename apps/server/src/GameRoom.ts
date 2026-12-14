@@ -1,11 +1,12 @@
 import { Room, type Client } from '@colyseus/core';
 import { activePlayer, applyMove, viewFor, type GameState, type Move } from '@eclipsed/rules';
+import { isValidToken, publicIdFromToken } from './identity.js';
 import { services } from './services.js';
 
 export interface JoinOptions {
   gameId: string;
-  /** Stable id the browser keeps in localStorage. Replaced by real accounts later. */
-  playerId: string;
+  /** Secret the browser keeps in localStorage. Only its hash is ever shown to others. */
+  token: string;
   name?: string;
 }
 
@@ -45,8 +46,8 @@ export class GameRoom extends Room {
   }
 
   onJoin(client: Client, options: JoinOptions) {
-    const playerId = String(options.playerId ?? '');
-    if (!/^[A-Za-z0-9_-]{8,64}$/.test(playerId)) throw new Error('Missing or invalid player id.');
+    if (!isValidToken(options.token)) throw new Error('Missing or invalid player token.');
+    const playerId = publicIdFromToken(options.token);
     (client as Client & { userData: UserData }).userData = { playerId };
 
     const seated = this.game.players.some((p) => p.id === playerId);
@@ -82,8 +83,15 @@ export class GameRoom extends Room {
     this.game = result.state;
     this.broadcastViews();
 
+    // Notifications never hold up the game: they run in the background.
+    const online = new Set(this.clients.map(playerOf));
     const after = activePlayer(this.game)?.id;
-    if (after && after !== before) await services.notifier.turnStarted(this.game);
+    if (after && after !== before) {
+      void services.notifier.notify({ kind: 'turn', game: this.game, playerId: after, online });
+    }
+    if (result.state.status === 'finished' && move.type !== 'join') {
+      void services.notifier.notify({ kind: 'gameOver', game: this.game, online });
+    }
   }
 
   private broadcastViews() {

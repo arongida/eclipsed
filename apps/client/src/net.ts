@@ -14,8 +14,11 @@ const client = new Client(serverUrl);
 const profile = new URLSearchParams(location.search).get('as')?.replace(/[^a-z0-9]/gi, '') || 'default';
 const key = (name: string) => (profile === 'default' ? `eclipsed.${name}` : `eclipsed.${profile}.${name}`);
 
-/** A random id this browser keeps, so you get your seat back when you return. */
-export function playerId(): string {
+/**
+ * A random secret this browser keeps, so you get your seat back when you return.
+ * The server only ever shows others a hash of it.
+ */
+export function playerToken(): string {
   let id = localStorage.getItem(key('playerId'));
   if (!id) {
     id = crypto.randomUUID().replace(/-/g, '');
@@ -30,6 +33,18 @@ export function savedName(): string {
 
 export function saveName(name: string): void {
   localStorage.setItem(key('name'), name);
+}
+
+/** Calls the server's JSON API as this browser's player. */
+export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const res = await fetch(`${serverUrl}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${playerToken()}` },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) throw new Error(data.error ?? `The server answered ${res.status}.`);
+  return data;
 }
 
 export async function createGame(): Promise<string> {
@@ -71,7 +86,7 @@ export class GameConnection {
   }
 
   static async join(gameId: string, name: string): Promise<GameConnection> {
-    const room = await client.joinOrCreate('game', { gameId, playerId: playerId(), name });
+    const room = await client.joinOrCreate('game', { gameId, token: playerToken(), name });
     return new GameConnection(room);
   }
 

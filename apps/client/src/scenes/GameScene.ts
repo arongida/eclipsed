@@ -33,7 +33,10 @@ export class GameScene extends Phaser.Scene {
   private toast!: Phaser.GameObjects.Text;
   private hexSize = 48;
 
-  constructor(private connection: GameConnection) {
+  constructor(
+    private connection: GameConnection,
+    private openNotifications: (view: PlayerView) => void,
+  ) {
     super('game');
   }
 
@@ -227,6 +230,11 @@ export class GameScene extends Phaser.Scene {
       text(`Winner: ${names.join(' and ')}`, 17, '#e8c547', true);
     }
 
+    if (me) {
+      this.button(x, y, 'Notifications', () => this.openNotifications(v), true, true);
+      y += 52;
+    }
+
     y += 8;
     text('Log', 13, MUTED, true);
     for (const entry of v.log.slice(-10).reverse()) {
@@ -235,14 +243,14 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private button(x: number, y: number, label: string, onClick: () => void, enabled = true) {
+  private button(x: number, y: number, label: string, onClick: () => void, enabled = true, secondary = false) {
     const b = this.add
       .text(x, y, label, {
         fontFamily: 'system-ui',
         fontSize: '16px',
         fontStyle: 'bold',
-        color: '#05070d',
-        backgroundColor: enabled ? '#e8c547' : '#5b5f6b',
+        color: secondary ? INK : '#05070d',
+        backgroundColor: !enabled ? '#5b5f6b' : secondary ? '#1a2338' : '#e8c547',
         padding: { x: 16, y: 10 },
       });
     if (enabled) {

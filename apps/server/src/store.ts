@@ -3,6 +3,30 @@ import { join } from 'node:path';
 import pg from 'pg';
 import type { GameState } from '@eclipsed/rules';
 
+/** How to reach one player. Private: never part of a game view. */
+export interface PushSubscriptionData {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+export interface PlayerContact {
+  playerId: string;
+  email: string | null;
+  /** Numeric Discord user id, used to @mention the player in the game's channel. */
+  discordUserId: string | null;
+  push: PushSubscriptionData[];
+}
+
+/** Per-game settings only the host can change. Private: the webhook URL lets anyone post. */
+export interface GameSettings {
+  gameId: string;
+  discordWebhookUrl: string | null;
+}
+
+export function emptyContact(playerId: string): PlayerContact {
+  return { playerId, email: null, discordUserId: null, push: [] };
+}
+
 /**
  * Where games live between moves. The server saves after every move, so a game
  * survives restarts and an empty room can be thrown away and rebuilt later.
@@ -14,6 +38,10 @@ export interface GameStore {
   load(id: string): Promise<GameState | null>;
   /** Save, but only if the stored copy is still at `expectedVersion`. */
   save(state: GameState, expectedVersion: number): Promise<void>;
+  getContact(playerId: string): Promise<PlayerContact | null>;
+  saveContact(contact: PlayerContact): Promise<void>;
+  getGameSettings(gameId: string): Promise<GameSettings | null>;
+  saveGameSettings(settings: GameSettings): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -41,7 +69,49 @@ export class PostgresStore implements GameStore {
         state       JSONB NOT NULL,
         created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS player_contacts (
+        player_id   TEXT PRIMARY KEY,
+        contact     JSONB NOT NULL,
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS game_settings (
+        game_id     TEXT PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,
+        settings    JSONB NOT NULL,
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
       )`);
+  }
+
+  async getContact(playerId: string): Promise<PlayerContact | null> {
+    const res = await this.pool.query<{ contact: PlayerContact }>(
+      'SELECT contact FROM player_contacts WHERE player_id = $1',
+      [playerId],
+    );
+    return res.rows[0]?.contact ?? null;
+  }
+
+  async saveContact(contact: PlayerContact): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO player_contacts (player_id, contact) VALUES ($1, $2)
+       ON CONFLICT (player_id) DO UPDATE SET contact = EXCLUDED.contact, updated_at = now()`,
+      [contact.playerId, contact],
+    );
+  }
+
+  async getGameSettings(gameId: string): Promise<GameSettings | null> {
+    const res = await this.pool.query<{ settings: GameSettings }>(
+      'SELECT settings FROM game_settings WHERE game_id = $1',
+      [gameId],
+    );
+    return res.rows[0]?.settings ?? null;
+  }
+
+  async saveGameSettings(settings: GameSettings): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO game_settings (game_id, settings) VALUES ($1, $2)
+       ON CONFLICT (game_id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now()`,
+      [settings.gameId, settings],
+    );
   }
 
   async create(state: GameState): Promise<void> {
@@ -79,6 +149,8 @@ export class FileStore implements GameStore {
 
   async init(): Promise<void> {
     await mkdir(this.dir, { recursive: true });
+    await mkdir(join(this.dir, 'players'), { recursive: true });
+    await mkdir(join(this.dir, 'settings'), { recursive: true });
   }
 
   private path(id: string): string {
@@ -86,17 +158,28 @@ export class FileStore implements GameStore {
     return join(this.dir, `${id}.json`);
   }
 
+  async getContact(playerId: string): Promise<PlayerContact | null> {
+    return readJson<PlayerContact>(join(this.dir, 'players', `${safeName(playerId)}.json`));
+  }
+
+  async saveContact(contact: PlayerContact): Promise<void> {
+    await writeJson(join(this.dir, 'players', `${safeName(contact.playerId)}.json`), contact);
+  }
+
+  async getGameSettings(gameId: string): Promise<GameSettings | null> {
+    return readJson<GameSettings>(join(this.dir, 'settings', `${safeName(gameId)}.json`));
+  }
+
+  async saveGameSettings(settings: GameSettings): Promise<void> {
+    await writeJson(join(this.dir, 'settings', `${safeName(settings.gameId)}.json`), settings);
+  }
+
   async create(state: GameState): Promise<void> {
     await this.write(state);
   }
 
   async load(id: string): Promise<GameState | null> {
-    try {
-      return JSON.parse(await readFile(this.path(id), 'utf8')) as GameState;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw err;
-    }
+    return readJson<GameState>(this.path(id));
   }
 
   async save(state: GameState, expectedVersion: number): Promise<void> {
@@ -106,13 +189,30 @@ export class FileStore implements GameStore {
   }
 
   private async write(state: GameState): Promise<void> {
-    const file = this.path(state.id);
-    const tmp = `${file}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify(state, null, 2));
-    await rename(tmp, file);
+    await writeJson(this.path(state.id), state);
   }
 
   async close(): Promise<void> {}
+}
+
+function safeName(id: string): string {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error('Bad id.');
+  return id;
+}
+
+async function readJson<T>(file: string): Promise<T | null> {
+  try {
+    return JSON.parse(await readFile(file, 'utf8')) as T;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+async function writeJson(file: string, data: unknown): Promise<void> {
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, JSON.stringify(data, null, 2));
+  await rename(tmp, file);
 }
 
 export function storeFromEnv(env = process.env): GameStore {

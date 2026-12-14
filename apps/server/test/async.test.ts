@@ -39,8 +39,8 @@ async function stopServer(child: ChildProcess) {
 }
 
 /** Join and wait for the first view (or the next one that matches). */
-async function joinGame(gameId: string, playerId: string, name: string) {
-  const room = await new Client(url).joinOrCreate('game', { gameId, playerId, name });
+async function joinGame(gameId: string, token: string, name: string) {
+  const room = await new Client(url).joinOrCreate('game', { gameId, token, name });
   const views: PlayerView[] = [];
   const errors: string[] = [];
   room.onMessage('view', (v: PlayerView) => views.push(v));
@@ -57,6 +57,9 @@ async function until<T>(get: () => T | undefined, what: string): Promise<T> {
   throw new Error(`Timed out waiting for ${what}.`);
 }
 
+const A = 'token-aaaaaaaaaaaaaaaa';
+const B = 'token-bbbbbbbbbbbbbbbb';
+
 const latest = (views: PlayerView[], pred: (v: PlayerView) => boolean = () => true) =>
   views.findLast((v) => pred(v));
 
@@ -67,9 +70,9 @@ test('a game survives everyone leaving and a server restart', async () => {
   try {
     const { id } = (await (await fetch(`${url}/api/games`, { method: 'POST' })).json()) as { id: string };
 
-    const a = await joinGame(id, 'player-aaaa', 'Áron');
+    const a = await joinGame(id, A, 'Áron');
     await until(() => latest(a.views, (v) => v.players.length === 1), 'Áron in lobby');
-    const b = await joinGame(id, 'player-bbbb', 'Bence');
+    const b = await joinGame(id, B, 'Bence');
     rooms = [a.room, b.room];
     await until(() => latest(a.views, (v) => v.players.length === 2), 'Bence to appear for Áron');
 
@@ -82,15 +85,17 @@ test('a game survives everyone leaving and a server restart', async () => {
     assert.equal('sectorDeck' in started, false, 'the hidden deck must never reach a client');
 
     // Bence cannot move on Áron's turn.
-    const bTarget = explorableSectors(started, 'player-bbbb')[0]!;
+    const aId = started.you!;
+    const bId = started.players.find((p) => p.id !== aId)!.id;
+    const bTarget = explorableSectors(started, bId)[0]!;
     b.room.send('move', { type: 'explore', q: bTarget.q, r: bTarget.r });
     await until(() => (b.errors.length >= 2 ? b.errors[1] : undefined), 'out-of-turn refusal');
     assert.equal(b.errors[1], 'It is not your turn.');
 
-    const aTarget = explorableSectors(started, 'player-aaaa')[0]!;
+    const aTarget = explorableSectors(started, aId)[0]!;
     a.room.send('move', { type: 'explore', q: aTarget.q, r: aTarget.r });
     const afterA = await until(() => latest(b.views, (v) => v.activeSeat === 1), "Bence's turn");
-    assert.equal(afterA.sectors.find((s) => s.q === aTarget.q && s.r === aTarget.r)?.owner, 'player-aaaa');
+    assert.equal(afterA.sectors.find((s) => s.q === aTarget.q && s.r === aTarget.r)?.owner, aId);
 
     // Everyone leaves, then the server goes down.
     await a.room.leave();
@@ -100,19 +105,55 @@ test('a game survives everyone leaving and a server restart', async () => {
     server = await startServer(dataDir);
 
     // Bence comes back later and finds the game exactly where it was.
-    const b2 = await joinGame(id, 'player-bbbb', 'Bence');
+    const b2 = await joinGame(id, B, 'Bence');
     rooms = [b2.room];
     const restored = await until(() => latest(b2.views), 'restored view');
     assert.equal(restored.version, afterA.version);
     assert.equal(restored.activeSeat, 1);
-    assert.equal(restored.you, 'player-bbbb');
+    assert.equal(restored.you, bId);
+    assert.ok(!JSON.stringify(restored).includes(B), 'the secret token must never reach a view');
 
-    const next = explorableSectors(restored, 'player-bbbb')[0]!;
+    const next = explorableSectors(restored, bId)[0]!;
     b2.room.send('move', { type: 'explore', q: next.q, r: next.r });
     const afterB = await until(() => latest(b2.views, (v) => v.version === restored.version + 1), "Bence's move");
     assert.equal(afterB.activeSeat, 0);
   } finally {
     for (const r of rooms) await r.leave().catch(() => {});
+    await stopServer(server);
+  }
+});
+
+test('contact and host settings APIs check who is asking', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'eclipsed-'));
+  const server = await startServer(dataDir);
+  const api = (path: string, token: string | null, method = 'GET', body?: unknown) =>
+    fetch(`${url}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  try {
+    const { id } = (await (await api('/api/games', null, 'POST')).json()) as { id: string };
+    const a = await joinGame(id, A, 'Áron');
+    await until(() => latest(a.views), 'host view');
+    await a.room.leave();
+
+    assert.equal((await api('/api/me', null)).status, 401);
+    assert.equal((await api('/api/me', A, 'PUT', { email: 'not-an-email' })).status, 400);
+    assert.equal((await api('/api/me', A, 'PUT', { email: 'aron@example.com', discordUserId: '123456789012345678' })).status, 200);
+    const me = (await (await api('/api/me', A)).json()) as { email: string; discordUserId: string };
+    assert.equal(me.email, 'aron@example.com');
+    assert.equal(me.discordUserId, '123456789012345678');
+
+    // Only the host sees or changes the game's Discord webhook.
+    assert.equal((await api(`/api/games/${id}/settings`, B)).status, 403);
+    assert.equal((await api(`/api/games/${id}/settings`, A, 'PUT', { discordWebhookUrl: 'https://evil.example/x' })).status, 400);
+    const put = await api(`/api/games/${id}/settings`, A, 'PUT', {
+      discordWebhookUrl: 'https://discord.com/api/webhooks/123/abc',
+    });
+    assert.equal(put.status, 200);
+    assert.deepEqual(await (await api(`/api/games/${id}/settings`, A)).json(), { discordWebhookSet: true });
+  } finally {
     await stopServer(server);
   }
 });

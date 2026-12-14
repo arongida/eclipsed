@@ -1,0 +1,114 @@
+import { scores, type GameState, type Player } from '@eclipsed/rules';
+import type { GameStore, PlayerContact } from '../store.js';
+import type { DiscordChannel, EmailChannel, PushChannel } from './channels.js';
+
+export type GameEvent =
+  /** It is now `playerId`'s turn. */
+  | { kind: 'turn'; game: GameState; playerId: string; online: ReadonlySet<string> }
+  | { kind: 'gameOver'; game: GameState; online: ReadonlySet<string> };
+
+export interface Notifier {
+  /** Never throws: a failed notification must not break the game. */
+  notify(event: GameEvent): Promise<void>;
+}
+
+export interface NotifierOptions {
+  store: GameStore;
+  publicUrl: string;
+  discord?: DiscordChannel;
+  email?: EmailChannel;
+  push?: PushChannel;
+  log?: (message: string) => void;
+}
+
+/**
+ * Sends "your turn" and "game over" messages.
+ * - Discord: posted in the game's channel (if the host set a webhook), always.
+ * - Email and browser push: only to players who don't have the game open right now.
+ */
+export function createNotifier(opts: NotifierOptions): Notifier {
+  const log = opts.log ?? ((m: string) => console.log(`[notify] ${m}`));
+
+  async function attempt(what: string, fn: () => Promise<unknown>) {
+    try {
+      await fn();
+      log(`sent ${what}`);
+    } catch (err) {
+      log(`failed ${what}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async function sendPrivate(player: Player, contact: PlayerContact | null, subject: string, body: string, url: string) {
+    if (!contact) return;
+    const jobs: Promise<void>[] = [];
+    const gone: string[] = [];
+    if (opts.email && contact.email) {
+      const to = contact.email;
+      jobs.push(attempt(`email to ${player.name}`, () => opts.email!.send(to, subject, `${body}\n\n${url}`)));
+    }
+    if (opts.push) {
+      for (const sub of contact.push) {
+        jobs.push(
+          attempt(`push to ${player.name}`, async () => {
+            if ((await opts.push!.send(sub, { title: subject, body, url })) === 'gone') gone.push(sub.endpoint);
+          }),
+        );
+      }
+    }
+    await Promise.all(jobs);
+    if (gone.length > 0) {
+      await opts.store.saveContact({ ...contact, push: contact.push.filter((s) => !gone.includes(s.endpoint)) });
+      log(`removed ${gone.length} expired push subscription(s) for ${player.name}`);
+    }
+  }
+
+  return {
+    async notify(event) {
+      try {
+        const game = event.game;
+        const url = `${opts.publicUrl}/?game=${game.id}`;
+        const settings = await opts.store.getGameSettings(game.id);
+        const webhook = opts.discord && settings?.discordWebhookUrl;
+
+        if (event.kind === 'turn') {
+          const player = game.players.find((p) => p.id === event.playerId);
+          if (!player) return;
+          const contact = await opts.store.getContact(player.id);
+          const mention = contact?.discordUserId ? `<@${contact.discordUserId}>` : `**${plain(player.name)}**`;
+          const jobs: Promise<void>[] = [];
+          if (webhook) {
+            jobs.push(
+              attempt(`Discord turn post for ${player.name}`, () =>
+                opts.discord!.post(webhook, `${mention}, it's your turn (round ${game.round} of 8).\n${url}`, contact?.discordUserId ? [contact.discordUserId] : []),
+              ),
+            );
+          }
+          if (!event.online.has(player.id)) {
+            jobs.push(sendPrivate(player, contact, 'Your turn in Eclipsed', `It's your turn in round ${game.round} of 8.`, url));
+          }
+          await Promise.all(jobs);
+          return;
+        }
+
+        const sc = scores(game);
+        const winners = game.players.filter((p) => game.winnerIds.includes(p.id));
+        const best = winners[0] ? (sc[winners[0].id] ?? 0) : 0;
+        const summary = `Game over. Winner: ${winners.map((w) => w.name).join(' and ')} with ${best} VP.`;
+        const jobs: Promise<void>[] = [];
+        if (webhook) jobs.push(attempt('Discord game-over post', () => opts.discord!.post(webhook, `${plain(summary)}\n${url}`, [])));
+        for (const p of game.players) {
+          if (event.online.has(p.id)) continue;
+          jobs.push(opts.store.getContact(p.id).then((c) => sendPrivate(p, c, 'Eclipsed: game over', summary, url)));
+        }
+        await Promise.all(jobs);
+      } catch (err) {
+        log(`error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+  };
+}
+
+/** Keep player names from adding Discord formatting. */
+function plain(text: string): string {
+  return text.replace(/[*_`~|>\\]/g, '');
+}

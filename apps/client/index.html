@@ -14,9 +14,23 @@
       p { margin: 0 0 20px; color: #8b97b0; font-size: 14px; }
       label { display: block; font-size: 13px; color: #8b97b0; margin-bottom: 6px; }
       input { box-sizing: border-box; width: 100%; padding: 10px 12px; font-size: 16px; color: #e8ecf4; background: #05070d; border: 1px solid #2a3550; border-radius: 8px; }
-      button { margin-top: 16px; width: 100%; padding: 11px; font-size: 16px; font-weight: 600; color: #05070d; background: #e8c547; border: 0; border-radius: 8px; cursor: pointer; }
+      button { padding: 10px 14px; font-size: 15px; font-weight: 600; color: #05070d; background: #e8c547; border: 0; border-radius: 8px; cursor: pointer; }
       button:disabled { opacity: 0.5; cursor: default; }
+      button.secondary { color: #d8deea; background: #1a2338; }
+      #lobby button { margin-top: 16px; width: 100%; padding: 11px; font-size: 16px; }
       #lobby-error { min-height: 18px; margin-top: 12px; color: #ff8a80; font-size: 13px; }
+      #notify-dialog { position: fixed; inset: 0; z-index: 5; display: none; align-items: center; justify-content: center; background: #05070dcc; }
+      #notify-dialog.show { display: flex; }
+      #notify-dialog .card { width: min(460px, 92vw); max-height: 90vh; overflow: auto; position: relative; }
+      #notify-dialog h2 { margin: 0 0 4px; font-size: 18px; }
+      #notify-dialog h3 { margin: 22px 0 4px; font-size: 15px; }
+      #notify-dialog .field { margin-top: 14px; }
+      #notify-dialog .hint { margin: 6px 0 0; font-size: 12px; color: #8b97b0; }
+      #notify-dialog .row { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; align-items: center; }
+      #notify-close { position: absolute; top: 14px; right: 14px; padding: 4px 10px; color: #8b97b0; background: transparent; font-size: 20px; }
+      #notify-status { min-height: 18px; margin-top: 16px; font-size: 13px; color: #5fc46a; }
+      #notify-status.error { color: #ff8a80; }
+      #push-note { font-size: 13px; color: #8b97b0; }
     </style>
   </head>
   <body>
@@ -30,6 +44,53 @@
         <button id="lobby-button" type="submit">Create game</button>
         <div id="lobby-error"></div>
       </form>
+    </div>
+    <div id="notify-dialog" role="dialog" aria-labelledby="notify-title">
+      <div class="card">
+        <button id="notify-close" type="button" aria-label="Close">×</button>
+        <h2 id="notify-title">Notifications</h2>
+        <p>How Eclipsed tells you it's your turn. Email and browser notifications only arrive while you don't have the game open.</p>
+
+        <form id="notify-form">
+          <div class="field">
+            <label for="notify-email">Email</label>
+            <input id="notify-email" type="email" maxlength="200" placeholder="you@example.com" autocomplete="email" />
+            <p class="hint" id="email-off" hidden>Email isn't set up on this server yet.</p>
+          </div>
+          <div class="field">
+            <label for="notify-discord">Discord user ID (to be @mentioned)</label>
+            <input id="notify-discord" inputmode="numeric" maxlength="20" placeholder="123456789012345678" />
+            <p class="hint">In Discord: Settings → Advanced → turn on Developer Mode, then right-click your name → Copy User ID.</p>
+          </div>
+          <div class="field">
+            <label>Browser notifications</label>
+            <div class="row" style="margin-top: 0">
+              <button id="push-toggle" class="secondary" type="button">Turn on for this browser</button>
+              <span id="push-note"></span>
+            </div>
+          </div>
+          <div class="row">
+            <button type="submit">Save</button>
+            <button id="notify-test" class="secondary" type="button">Send me a test</button>
+          </div>
+        </form>
+
+        <form id="webhook-form">
+          <div id="webhook-section" hidden>
+            <h3>This game's Discord channel</h3>
+            <p class="hint">Every turn is posted there. In Discord: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL.</p>
+            <div class="field">
+              <input id="notify-webhook" type="url" placeholder="https://discord.com/api/webhooks/…" />
+            </div>
+            <div class="row">
+              <button type="submit">Save webhook</button>
+              <button id="webhook-test" class="secondary" type="button">Post a test</button>
+            </div>
+          </div>
+        </form>
+
+        <div id="notify-status" role="status"></div>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

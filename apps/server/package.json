@@ -9,7 +9,8 @@
     "dev": "tsx watch --clear-screen=false src/index.ts",
     "start": "node dist/index.js",
     "test": "tsx --test test/*.test.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "vapid": "web-push generate-vapid-keys"
   },
   "dependencies": {
     "@colyseus/core": "^0.18.28",
@@ -17,13 +18,17 @@
     "@colyseus/ws-transport": "^0.18.5",
     "@eclipsed/rules": "*",
     "express": "^5.1.0",
-    "pg": "^8.16.3"
+    "nodemailer": "^10.6.7",
+    "pg": "^8.16.3",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@colyseus/sdk": "^0.18.10",
     "@types/express": "^5.0.3",
     "@types/node": "^22.18.0",
     "@types/pg": "^8.15.5",
+    "@types/web-push": "^3.6.4",
+    "smtp-server": "^3.21.12",
     "tsx": "^4.20.6"
   }
 }

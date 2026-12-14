@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { createGame, fetchGame, GameConnection, saveName, savedName } from './net';
+import { NotificationSettings } from './notifications';
 import { GameScene } from './scenes/GameScene';
 
 const lobby = document.getElementById('lobby') as HTMLDivElement;
@@ -10,6 +11,7 @@ const text = document.getElementById('lobby-text') as HTMLParagraphElement;
 const errorBox = document.getElementById('lobby-error') as HTMLDivElement;
 
 const gameId = new URLSearchParams(location.search).get('game');
+const notificationSettings = new NotificationSettings();
 
 function showLobby(message: string, buttonLabel: string) {
   text.textContent = message;
@@ -27,7 +29,7 @@ async function enterGame(id: string, name: string) {
     parent: 'game',
     backgroundColor: '#05070d',
     scale: { mode: Phaser.Scale.RESIZE, width: window.innerWidth, height: window.innerHeight },
-    scene: [new GameScene(connection)],
+    scene: [new GameScene(connection, (v) => void notificationSettings.open(v.id, v.hostId === v.you))],
   });
 }
 

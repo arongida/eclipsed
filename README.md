@@ -2,7 +2,7 @@
 
 An online 4X inspired by the board game *Eclipse*, made for playing with friends over days: take your turn when you have a minute, and the game waits for everyone else.
 
-This is roadmap step 1, the skeleton: players join from a link, take turns exploring a hex galaxy over 8 rounds, and the game survives everyone leaving and the server restarting.
+So far: players join from a link, take turns exploring a hex galaxy over 8 rounds, the game survives everyone leaving and the server restarting, and players get told when it's their turn (Discord, email, browser push).
 
 ## How it fits together
 
@@ -17,7 +17,36 @@ apps/client      Phaser 4 + Vite. Draws the latest view and sends moves.
 - **The server owns the game.** Clients send moves; the server runs them through `@eclipsed/rules`, saves, and sends every player a fresh view. Secret things (the face-down sector deck, the random seed) never leave the server: see `viewFor()`.
 - **Async by design.** A Colyseus room is only a cache of a game somebody has open. Every move is saved to the store first; the room closes when the last player leaves, and the next visit rebuilds it from the store.
 - **Store:** Postgres when `DATABASE_URL` is set (Fly Managed Postgres in production), otherwise JSON files in `DATA_DIR` (default `.data/games`) for local development.
-- **Players** are identified by a random id kept in the browser's localStorage, so you get your seat back when you return. Real accounts come later.
+- **Players** are identified by a random secret token kept in the browser's localStorage, so you get your seat back when you return. Other players only ever see a hash of it, so they can't play as you. Real accounts come later.
+
+## Turn notifications
+
+Open **Notifications** in the game's side panel.
+
+| Channel | Who sets it up | When it fires |
+|---|---|---|
+| **Discord** | The host pastes a channel webhook URL for the game. Each player can add their Discord user ID to be @mentioned. | Every turn and at game over, in that channel. |
+| **Email** | Each player adds their address. | Your turn / game over, only while you don't have the game open. |
+| **Browser push** | Each player clicks "Turn on for this browser" (once per device). | Same as email. Works with every tab closed. |
+
+Discord works out of the box. Email and push switch on when the server has these settings:
+
+```sh
+# Email: any SMTP provider. Example for Resend (the username is literally "resend"):
+SMTP_URL=smtps://resend:YOUR_API_KEY@smtp.resend.com:465
+EMAIL_FROM="Eclipsed <turns@your-domain.com>"   # most providers want this domain verified
+
+# Browser push: generate a key pair once and keep it (changing it breaks existing subscriptions)
+npm run vapid -w @eclipsed/server
+VAPID_PUBLIC_KEY=...
+VAPID_PRIVATE_KEY=...
+VAPID_SUBJECT=mailto:you@example.com
+
+# The address players open; used for links in messages
+PUBLIC_URL=https://eclipsed.fly.dev
+```
+
+Locally, put them in front of `npm run dev`, e.g. `VAPID_PUBLIC_KEY=... VAPID_PRIVATE_KEY=... VAPID_SUBJECT=mailto:you@example.com npm run dev`. Browser push needs https or `localhost`; on iPhone it only works after adding the page to the home screen.
 
 ## Run it locally
 
@@ -38,7 +67,7 @@ Open http://localhost:5173, enter a name and create a game. To play a second pla
 npm test
 ```
 
-Runs the rules tests and an end-to-end test where two players join over WebSockets, take turns, everyone leaves, the server restarts, and the game carries on. To run it against Postgres:
+Runs the rules tests; an end-to-end test where two players join over WebSockets, take turns, everyone leaves, the server restarts, and the game carries on; and notification tests, including real SMTP and encrypted web push against local stand-ins. To run it against Postgres:
 
 ```sh
 TEST_DATABASE_URL=postgres://postgres@localhost:5432/eclipsed_test npm test
@@ -52,6 +81,9 @@ One-time setup, with [flyctl](https://fly.io/docs/flyctl/install/) installed and
 fly launch --no-deploy --copy-config      # uses fly.toml; pick another app name if "eclipsed" is taken
 fly mpg create                            # Managed Postgres: choose the Developer plan and region fra
 fly mpg attach <cluster-id> -a eclipsed   # sets DATABASE_URL as a secret on the app
+fly secrets set PUBLIC_URL=https://eclipsed.fly.dev \
+  VAPID_PUBLIC_KEY=... VAPID_PRIVATE_KEY=... VAPID_SUBJECT=mailto:you@example.com \
+  SMTP_URL=... EMAIL_FROM="Eclipsed <turns@your-domain.com>"   # optional: see Turn notifications
 fly deploy --ha=false
 ```
 
@@ -61,8 +93,8 @@ Keep the app on **one machine** (`--ha=false`). Colyseus keeps open rooms in mem
 
 ## Roadmap
 
-1. **Skeleton** (this): rooms, turns, saving, restart-safe. ✅
-2. **Turn notifications:** Discord bot, email, browser push.
+1. **Skeleton:** rooms, turns, saving, restart-safe. ✅
+2. **Turn notifications:** Discord channel webhook with @mentions, email, browser push. ✅
 3. **Galaxy & economy:** real sector tiles, influence discs, upkeep, population tracks.
 4. **Ships & combat:** research, blueprints, build/move, combat on the server with an animated replay.
 5. **Full round loop:** reactions, upkeep and cleanup, scoring.
