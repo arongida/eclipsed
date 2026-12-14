@@ -46,7 +46,7 @@ VAPID_SUBJECT=mailto:you@example.com
 PUBLIC_URL=https://eclipsed.fly.dev
 ```
 
-Locally, put them in front of `npm run dev`, e.g. `VAPID_PUBLIC_KEY=... VAPID_PRIVATE_KEY=... VAPID_SUBJECT=mailto:you@example.com npm run dev`. Browser push needs https or `localhost`; on iPhone it only works after adding the page to the home screen.
+Locally, put them in a `.env` file in the repo root (copy `.env.example`); the server reads it at startup and git ignores it. Values set in the shell win over the file. On Fly.io, use `fly secrets set` instead. Browser push needs https or `localhost`; on iPhone it only works after adding the page to the home screen.
 
 ## Run it locally
 

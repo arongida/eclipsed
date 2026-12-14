@@ -1,3 +1,4 @@
+import './env.js';
 import { defineRoom, defineServer } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { configureApp } from './app.js';

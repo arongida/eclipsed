@@ -17,7 +17,7 @@ const port = 2600 + Math.floor(Math.random() * 300);
 const url = `http://127.0.0.1:${port}`;
 
 async function startServer(dataDir: string): Promise<ChildProcess> {
-  const env = { ...process.env, PORT: String(port), DATA_DIR: dataDir } as NodeJS.ProcessEnv;
+  const env = { ...process.env, PORT: String(port), DATA_DIR: dataDir, ECLIPSED_SKIP_ENV_FILE: '1' } as NodeJS.ProcessEnv;
   if (process.env.TEST_DATABASE_URL) env.DATABASE_URL = process.env.TEST_DATABASE_URL;
   else delete env.DATABASE_URL;
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
