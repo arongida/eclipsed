@@ -42,6 +42,11 @@ export function incomePreview(player: Player): Resources {
   };
 }
 
+/** Money left after this round's upkeep if it were paid now (negative = short). */
+export function upkeepBalance(player: Player): number {
+  return player.storage.money + production(player, 'money') - upkeep(player);
+}
+
 export function emptyResources(): Resources {
   return Object.fromEntries(RESOURCES.map((r) => [r, 0])) as Resources;
 }

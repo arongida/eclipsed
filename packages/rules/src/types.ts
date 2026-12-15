@@ -1,5 +1,5 @@
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -15,6 +15,13 @@ export type Resource = (typeof RESOURCES)[number];
 export type Resources = Record<Resource, number>;
 
 export type GameStatus = 'lobby' | 'playing' | 'finished';
+
+/**
+ * actions: players take turns.
+ * upkeep: everyone has passed; players who can't pay upkeep trade and/or give up
+ * sectors, all at the same time, and the next round starts once nobody is short.
+ */
+export type GamePhase = 'actions' | 'upkeep';
 
 /** Ring I is next to the centre, II around it, III is everything further out. */
 export type Ring = 1 | 2 | 3;
@@ -83,13 +90,16 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 2;
+  schemaVersion: 3;
   id: string;
   /** Number of moves applied. Used for optimistic saving. */
   version: number;
   createdAt: string;
   updatedAt: string;
   status: GameStatus;
+  phase: GamePhase;
+  /** During upkeep: players who still can't pay and have something they could trade or give up. */
+  upkeepPending: string[];
   hostId: string | null;
   players: Player[];
   round: number;
@@ -132,6 +142,7 @@ export type Move =
   | { type: 'influence'; steps: InfluenceStep[] }
   | { type: 'colonize'; q: number; r: number; planet: number; cube: Resource }
   | { type: 'trade'; from: Resource; to: Resource; amount: number }
+  | { type: 'abandonSector'; q: number; r: number }
   | { type: 'pass' };
 
 export type MoveResult = { ok: true; state: GameState } | { ok: false; error: string };

@@ -1,5 +1,5 @@
 import { Room, type Client } from '@colyseus/core';
-import { SCHEMA_VERSION, activePlayer, applyMove, viewFor, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
+import { activePlayer, applyMove, viewFor, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
 import { isValidToken, publicIdFromToken } from './identity.js';
 import { services } from './services.js';
 
@@ -40,8 +40,7 @@ export class GameRoom extends Room {
 
   async onCreate(options: JoinOptions) {
     const state = await services.store.load(String(options.gameId ?? ''));
-    if (!state) throw new Error('Game not found.');
-    if (state.schemaVersion !== SCHEMA_VERSION) throw new Error('This game was made with an older version of Eclipsed.');
+    if (!state) throw new Error('Game not found, or made with a version of Eclipsed that can no longer open it.');
     this.game = state;
     console.log(`[room] opened game ${state.id} (v${state.version}, ${state.status})`);
   }
@@ -79,6 +78,7 @@ export class GameRoom extends Room {
       return;
     }
     const before = activePlayer(this.game)?.id;
+    const shortBefore = new Set(this.game.phase === 'upkeep' ? this.game.upkeepPending : []);
     // Save first: a move only happens once it is safely stored.
     await services.store.save(result.state, this.game.version);
     this.game = result.state;
@@ -89,6 +89,10 @@ export class GameRoom extends Room {
     const after = activePlayer(this.game)?.id;
     if (after && after !== before) {
       void services.notifier.notify({ kind: 'turn', game: this.game, playerId: after, online });
+    }
+    const newlyShort = this.game.phase === 'upkeep' ? this.game.upkeepPending.filter((id) => !shortBefore.has(id)) : [];
+    if (newlyShort.length > 0) {
+      void services.notifier.notify({ kind: 'upkeep', game: this.game, playerIds: newlyShort, online });
     }
     if (result.state.status === 'finished' && move.type !== 'join') {
       void services.notifier.notify({ kind: 'gameOver', game: this.game, online });
@@ -139,6 +143,10 @@ export function parseMove(payload: unknown): Move | null {
     case 'pass':
     case 'discardSector':
       return { type: m.type };
+    case 'abandonSector': {
+      const h = hexOf(m);
+      return h ? { type: 'abandonSector', ...h } : null;
+    }
     case 'join':
       return { type: 'join', name: String(m.name ?? '') };
     case 'explore': {

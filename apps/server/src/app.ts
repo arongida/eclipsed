@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { SCHEMA_VERSION, createGame } from '@eclipsed/rules';
+import { createGame } from '@eclipsed/rules';
 import { playerIdFromHeader } from './identity.js';
 import { DISCORD_WEBHOOK_PATTERN } from './notify/channels.js';
 import { services } from './services.js';
@@ -69,8 +69,8 @@ export function configureApp(app: express.Application, clientDir = process.env.C
     try {
       const id = String(req.params.id);
       const game = /^[a-z0-9]+$/.test(id) ? await services.store.load(id) : null;
-      if (!game || game.schemaVersion !== SCHEMA_VERSION) {
-        res.status(404).json({ error: game ? 'This game was made with an older version.' : 'Game not found.' });
+      if (!game) {
+        res.status(404).json({ error: 'Game not found, or made with a version of Eclipsed that can no longer open it.' });
         return;
       }
       res.json({

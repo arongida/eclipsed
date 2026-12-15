@@ -18,6 +18,7 @@ import {
   scores,
   tile,
   upkeep,
+  upkeepBalance,
   type Hex,
   type InfluenceStep,
   type Planet,
@@ -146,6 +147,7 @@ export class GameScene extends Phaser.Scene {
       for (const z of explorableZones(v, me!.id)) this.drawZone(z, () => this.send({ type: 'explore', q: z.q, r: z.r }));
     }
 
+    const resolvingUpkeep = !!me && v.phase === 'upkeep' && v.upkeepPending.includes(me.id);
     const influencing = acting && this.mode.kind === 'influence';
     const steps = this.mode.kind === 'influence' ? this.mode.steps : [];
     const targets = influencing ? influenceTargets(v, me!.id) : [];
@@ -153,6 +155,10 @@ export class GameScene extends Phaser.Scene {
       const marked = steps.some((st) => (st.to !== 'track' && sameHex(st.to, sector)) || (st.from !== 'track' && sameHex(st.from, sector)));
       const isTarget = !marked && targets.some((t) => sameHex(t, sector));
       const isWithdraw = influencing && !marked && sector.owner === me!.id;
+      if (resolvingUpkeep && sector.owner === me!.id) {
+        this.drawSector(v, sector, { highlight: 'target', onClick: () => this.confirmGiveUp(me!, sector) });
+        continue;
+      }
       const onClick = influencing && steps.length < 2 && (isTarget || isWithdraw)
         ? () => {
             const at = { q: sector.q, r: sector.r };
@@ -317,6 +323,43 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
+  /** Ask before giving up a sector, and show what it would change. */
+  private confirmGiveUp(me: Player, sector: Sector) {
+    const after = structuredClone(me);
+    for (const planet of sector.planets) if (planet.cube) after.populationOnTrack[planet.cube] += 1;
+    after.discsOnTrack += 1;
+    const lost = sector.planets.filter((p) => p.cube).length;
+    const { x, y } = this.toScreen(sector);
+    const w = 250;
+    const h = 128;
+    const left = Math.min(Math.max(8, x - w / 2), this.scale.width - PANEL_WIDTH - w - 8);
+    const top = Math.min(y + this.size * 0.6, this.scale.height - h - 8);
+    this.popup.removeAll(true);
+    const bg = this.add.graphics();
+    bg.fillStyle(0x0b1120, 0.97).fillRoundedRect(left, top, w, h, 8);
+    bg.lineStyle(1, EDGE).strokeRoundedRect(left, top, w, h, 8);
+    this.popup.add(bg);
+    const balance = upkeepBalance(after);
+    const lines = [
+      `Give up this ${sector.vp} VP sector?`,
+      `Its disc returns${lost ? ` and ${lost} cube${lost === 1 ? '' : 's'} go back to your tracks` : ''}.`,
+      balance >= 0 ? `Upkeep would then be covered (${balance} money left).` : `You would still be ${-balance} money short.`,
+    ];
+    this.popup.add(this.add.text(left + 12, top + 10, lines.join('\n'), { fontFamily: FONT, fontSize: '13px', color: INK, wordWrap: { width: w - 24 }, lineSpacing: 4 }));
+    const yes = this.add
+      .text(left + 12, top + h - 40, 'Give it up', { fontFamily: FONT, fontSize: '14px', fontStyle: 'bold', color: '#05070d', backgroundColor: DANGER, padding: { x: 10, y: 6 } })
+      .setInteractive({ useHandCursor: true });
+    yes.on('pointerdown', () => {
+      this.popup.removeAll(true);
+      this.send({ type: 'abandonSector', q: sector.q, r: sector.r });
+    });
+    const no = this.add
+      .text(left + 120, top + h - 40, 'Keep it', { fontFamily: FONT, fontSize: '14px', fontStyle: 'bold', color: INK, backgroundColor: '#1a2338', padding: { x: 10, y: 6 } })
+      .setInteractive({ useHandCursor: true });
+    no.on('pointerdown', () => this.popup.removeAll(true));
+    this.popup.add([yes, no]);
+  }
+
   // ---- Panel ------------------------------------------------------------------------
 
   private drawPanel(v: PlayerView, left: number, height: number) {
@@ -354,16 +397,19 @@ export class GameScene extends Phaser.Scene {
     text(
       v.status === 'lobby' ? 'Lobby'
       : v.status === 'finished' ? 'Game over'
-      : `Round ${v.round} of ${ROUNDS} · sectors left: I ${v.stackCounts[1]}, II ${v.stackCounts[2]}, III ${v.stackCounts[3]}`,
+      : `Round ${v.round} of ${ROUNDS}${v.phase === 'upkeep' ? ' · upkeep' : ''} · sectors left: I ${v.stackCounts[1]}, II ${v.stackCounts[2]}, III ${v.stackCounts[3]}`,
       12,
       MUTED,
     );
 
     const sc = scores(v);
     for (const p of v.players) {
-      const active = v.status === 'playing' && p.seat === v.activeSeat;
+      const active = v.status === 'playing' && v.phase === 'actions' && p.seat === v.activeSeat;
       this.panel.add(this.add.graphics().fillStyle(PLAYER_COLORS[p.color], 1).fillCircle(x + 6, y + 9, 6));
-      const status = v.status === 'lobby' ? (p.id === v.hostId ? 'host' : '') : p.passed ? 'passed' : active ? 'playing' : '';
+      const status =
+        v.status === 'lobby' ? (p.id === v.hostId ? 'host' : '')
+        : v.phase === 'upkeep' ? (v.upkeepPending.includes(p.id) ? 'short on upkeep' : 'ready')
+        : p.passed ? 'passed' : active ? 'playing' : '';
       this.panel.add(this.add.text(x + 18, y, `${p.name}${p.id === v.you ? ' (you)' : ''}`, { fontFamily: FONT, fontSize: '14px', color: INK, fontStyle: active ? 'bold' : 'normal' }));
       this.panel.add(
         this.add.text(x + w, y, [v.status === 'lobby' ? '' : `${sc[p.id] ?? 0} VP`, status].filter(Boolean).join(' · '), { fontFamily: FONT, fontSize: '13px', color: active ? ACCENT : MUTED }).setOrigin(1, 0),
@@ -393,7 +439,27 @@ export class GameScene extends Phaser.Scene {
 
     if (me && v.status !== 'lobby') y = this.drawPlayerBoard(me, x, y, w);
 
-    if (v.status === 'playing' && me) {
+    if (v.status === 'playing' && me && v.phase === 'upkeep') {
+      if (v.upkeepPending.includes(me.id)) {
+        const short = -upkeepBalance(me);
+        text(
+          `Upkeep: you are ${short} money short. Trade resources into money, or click one of your sectors on the map to give it up. The next round starts when everyone can pay.`,
+          13,
+          DANGER,
+        );
+        buttonRow(
+          (['science', 'materials'] as const).map((from) => ({
+            label: `${TRADE_RATE} ${from} → 1 money`,
+            onClick: () => this.send({ type: 'trade', from, to: 'money', amount: 1 }),
+            kind: me.storage[from] >= TRADE_RATE ? ('primary' as const) : ('disabled' as const),
+          })),
+        );
+      } else {
+        const waiting = v.players.filter((p) => v.upkeepPending.includes(p.id)).map((p) => p.name);
+        text(`Upkeep: you can pay. Waiting for ${waiting.join(' and ')} to trade or give up sectors.`, 13, MUTED);
+      }
+      buttonRow([{ label: 'Notifications', onClick: () => this.openNotifications(v), kind: 'secondary' }]);
+    } else if (v.status === 'playing' && me) {
       if (v.pending && v.pending.playerId === me.id) {
         const n = v.pending.rotations.length;
         text(`Place your ring ${roman(v.pending.ring)} sector. It must connect a wormhole to one of yours.`, 13, ACCENT);
@@ -463,7 +529,7 @@ export class GameScene extends Phaser.Scene {
     }
     y += 24;
     if (me.storage.money + income.money < 0) {
-      const warn = this.add.text(x + 10, y, 'You cannot pay upkeep: at round end you will trade at 3:1, then lose sectors.', { fontFamily: FONT, fontSize: '12px', color: DANGER, wordWrap: { width: w - 20 } });
+      const warn = this.add.text(x + 10, y, 'You can\'t pay upkeep yet: before the next round you\'ll have to trade or give up sectors.', { fontFamily: FONT, fontSize: '12px', color: DANGER, wordWrap: { width: w - 20 } });
       this.panel.add(warn);
       y += warn.height + 6;
     }

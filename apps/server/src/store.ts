@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import pg from 'pg';
-import type { GameState } from '@eclipsed/rules';
+import { upgradeState, type GameState } from '@eclipsed/rules';
 
 /** How to reach one player. Private: never part of a game view. */
 export interface PushSubscriptionData {
@@ -36,6 +36,7 @@ export interface GameStore {
   init(): Promise<void>;
   create(state: GameState): Promise<void>;
   load(id: string): Promise<GameState | null>;
+  /** Returns null if the game doesn't exist or was saved by a version that can't be upgraded. */
   /** Save, but only if the stored copy is still at `expectedVersion`. */
   save(state: GameState, expectedVersion: number): Promise<void>;
   getContact(playerId: string): Promise<PlayerContact | null>;
@@ -124,8 +125,8 @@ export class PostgresStore implements GameStore {
   }
 
   async load(id: string): Promise<GameState | null> {
-    const res = await this.pool.query<{ state: GameState }>('SELECT state FROM games WHERE id = $1', [id]);
-    return res.rows[0]?.state ?? null;
+    const res = await this.pool.query<{ state: unknown }>('SELECT state FROM games WHERE id = $1', [id]);
+    return res.rows[0] ? upgradeState(res.rows[0].state) : null;
   }
 
   async save(state: GameState, expectedVersion: number): Promise<void> {
@@ -179,7 +180,8 @@ export class FileStore implements GameStore {
   }
 
   async load(id: string): Promise<GameState | null> {
-    return readJson<GameState>(this.path(id));
+    const raw = await readJson<unknown>(this.path(id));
+    return raw ? upgradeState(raw) : null;
   }
 
   async save(state: GameState, expectedVersion: number): Promise<void> {

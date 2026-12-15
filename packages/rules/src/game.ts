@@ -8,6 +8,7 @@ import {
   TRADE_RATE,
   production,
   upkeep,
+  upkeepBalance,
 } from './economy.js';
 import { HEX_DIRECTIONS, hexEquals, type Hex } from './hex.js';
 import { explorableZones, influenceTargets, ringOf, sectorAt, validRotations } from './map.js';
@@ -19,6 +20,7 @@ import {
   PLAYER_COLORS,
   RESOURCES,
   ROUNDS,
+  SCHEMA_VERSION,
   type GameState,
   type InfluenceStep,
   type Move,
@@ -35,12 +37,14 @@ const HOME_CORNERS: Record<number, number[]> = { 2: [0, 3], 3: [0, 2, 4], 4: [0,
 
 export function createGame(id: string, seed: number, now = new Date().toISOString()): GameState {
   return {
-    schemaVersion: 2,
+    schemaVersion: SCHEMA_VERSION,
     id,
     version: 0,
     createdAt: now,
     updatedAt: now,
     status: 'lobby',
+    phase: 'actions',
+    upkeepPending: [],
     hostId: null,
     players: [],
     round: 0,
@@ -56,14 +60,26 @@ export function createGame(id: string, seed: number, now = new Date().toISOStrin
   };
 }
 
+/** Brings a game saved by an older version up to date, or returns null if it can't. */
+export function upgradeState(saved: unknown): GameState | null {
+  const s = saved as Partial<GameState> & { schemaVersion?: number };
+  if (s?.schemaVersion === SCHEMA_VERSION) return s as GameState;
+  if (s?.schemaVersion === 2) {
+    // v3 added the simultaneous upkeep phase.
+    return { ...(s as GameState), schemaVersion: SCHEMA_VERSION, phase: 'actions', upkeepPending: [] };
+  }
+  return null;
+}
+
 export function viewFor(state: GameState, playerId: string | null): PlayerView {
   const { stacks, rngSeed: _seed, ...visible } = state;
   const stackCounts = { 1: stacks[1].length, 2: stacks[2].length, 3: stacks[3].length };
   return structuredClone({ ...visible, stackCounts, you: playerId });
 }
 
-export function activePlayer(state: Pick<GameState, 'players' | 'activeSeat' | 'status'>): Player | null {
-  if (state.status !== 'playing') return null;
+/** Whose turn it is, or null outside the action phase. */
+export function activePlayer(state: Pick<GameState, 'players' | 'activeSeat' | 'status' | 'phase'>): Player | null {
+  if (state.status !== 'playing' || state.phase !== 'actions') return null;
   return state.players.find((p) => p.seat === state.activeSeat) ?? null;
 }
 
@@ -75,7 +91,7 @@ export function scores(state: Pick<GameState, 'players' | 'sectors'>): Record<st
 }
 
 /** True when it is this player's turn and they can take an action right now. */
-export function canAct(state: Pick<GameState, 'players' | 'activeSeat' | 'status' | 'pending'>, playerId: string): boolean {
+export function canAct(state: Pick<GameState, 'players' | 'activeSeat' | 'status' | 'phase' | 'pending'>, playerId: string): boolean {
   const p = activePlayer(state);
   return !!p && p.id === playerId && !p.passed && !state.pending;
 }
@@ -111,6 +127,8 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
       return colonize(s, playerId, { q: move.q, r: move.r }, move.planet, move.cube);
     case 'trade':
       return trade(s, playerId, move.from, move.to, move.amount);
+    case 'abandonSector':
+      return abandonSector(s, playerId, { q: move.q, r: move.r });
     case 'pass':
       return pass(s, playerId);
     default:
@@ -189,6 +207,8 @@ function start(s: GameState, playerId: string): string | null {
   }
   s.rngSeed = seed;
   s.status = 'playing';
+  s.phase = 'actions';
+  s.upkeepPending = [];
   s.round = 1;
   s.activeSeat = 0;
   s.firstPasserSeat = null;
@@ -207,6 +227,7 @@ function requireAction(s: GameState, playerId: string): Player | string {
   if (s.status !== 'playing') return 'The game is not running.';
   const me = findPlayer(s, playerId);
   if (!me) return 'You are not in this game.';
+  if (s.phase === 'upkeep') return 'The round is in upkeep; actions start again next round.';
   if (s.pending) {
     return s.pending.playerId === playerId ? 'Place or discard your explored sector first.' : 'It is not your turn.';
   }
@@ -358,7 +379,7 @@ function colonize(s: GameState, playerId: string, at: Hex, planetIndex: number, 
   if (s.status !== 'playing') return 'The game is not running.';
   const me = findPlayer(s, playerId);
   if (!me) return 'You are not in this game.';
-  if (me.passed) return 'You have passed this round.';
+  if (me.passed || s.phase !== 'actions') return 'You have passed this round.';
   if (me.colonyShips <= 0) return 'No colony ships left this round. Influence readies two of them.';
   const sector = sectorAt(s, at);
   if (!sector || sector.owner !== playerId) return 'You can only colonize sectors you control.';
@@ -388,6 +409,22 @@ function trade(s: GameState, playerId: string, from: Resource, to: Resource, amo
   me.storage[from] -= cost;
   me.storage[to] += amount;
   s.log.push({ round: s.round, text: `${me.name} traded ${cost} ${from} for ${amount} ${to}.` });
+  if (s.phase === 'upkeep') refreshUpkeep(s);
+  return null;
+}
+
+/** During upkeep, a player who can't pay may give up a sector of their choice. */
+function abandonSector(s: GameState, playerId: string, at: Hex): string | null {
+  if (s.status !== 'playing' || s.phase !== 'upkeep') return 'You can only give up sectors during upkeep.';
+  const me = findPlayer(s, playerId);
+  if (!me) return 'You are not in this game.';
+  if (!s.upkeepPending.includes(playerId)) return 'You can pay your upkeep, so you keep your sectors.';
+  const sector = sectorAt(s, at);
+  if (!sector || sector.owner !== playerId) return 'You can only give up a sector you control.';
+  releaseSector(sector, me);
+  me.discsOnTrack += 1;
+  s.log.push({ round: s.round, text: `${me.name} gave up a ${sector.vp} VP sector to pay upkeep.` });
+  refreshUpkeep(s);
   return null;
 }
 
@@ -417,9 +454,42 @@ function advanceTurn(s: GameState): void {
   endRound(s);
 }
 
-/** Upkeep, production and cleanup, then the next round (or the end of the game). */
+/** Can't pay upkeep, but could still trade or give something up. */
+export function isShortOnUpkeep(s: Pick<GameState, 'sectors'>, p: Player): boolean {
+  if (upkeepBalance(p) >= 0) return false;
+  const canTrade = p.storage.science >= TRADE_RATE || p.storage.materials >= TRADE_RATE;
+  const canGiveUp = s.sectors.some((x) => x.owner === p.id);
+  return canTrade || canGiveUp;
+}
+
+/** Everyone has passed: start upkeep. It waits only for players who can't pay. */
 function endRound(s: GameState): void {
-  for (const p of [...s.players].sort((a, b) => a.seat - b.seat)) payUpkeep(s, p);
+  s.phase = 'upkeep';
+  s.upkeepPending = s.players.filter((p) => isShortOnUpkeep(s, p)).map((p) => p.id);
+  if (s.upkeepPending.length > 0) {
+    const names = s.players.filter((p) => s.upkeepPending.includes(p.id)).map((p) => p.name);
+    s.log.push({ round: s.round, text: `Upkeep: ${names.join(' and ')} can't pay yet and must trade or give up sectors.` });
+  }
+  refreshUpkeep(s);
+}
+
+/** Drop players who can now pay; once nobody is short, finish the round. */
+function refreshUpkeep(s: GameState): void {
+  s.upkeepPending = s.upkeepPending.filter((id) => {
+    const p = findPlayer(s, id);
+    return !!p && isShortOnUpkeep(s, p);
+  });
+  if (s.upkeepPending.length === 0) finishRound(s);
+}
+
+/** Pay upkeep, collect science and materials, clean up, then the next round (or the end). */
+function finishRound(s: GameState): void {
+  for (const p of [...s.players].sort((a, b) => a.seat - b.seat)) {
+    const cost = upkeep(p);
+    // Only someone with nothing left to trade or give up can still be short: they end at 0.
+    p.storage.money = Math.max(0, upkeepBalance(p));
+    s.log.push({ round: s.round, text: `Upkeep: ${p.name} paid ${cost} and has ${p.storage.money} money.` });
+  }
   for (const p of s.players) {
     p.storage.science += production(p, 'science');
     p.storage.materials += production(p, 'materials');
@@ -428,6 +498,8 @@ function endRound(s: GameState): void {
     p.colonyShips = COLONY_SHIPS;
     p.passed = false;
   }
+  s.phase = 'actions';
+  s.upkeepPending = [];
 
   if (s.round >= ROUNDS) {
     finish(s);
@@ -437,41 +509,6 @@ function endRound(s: GameState): void {
   s.activeSeat = s.firstPasserSeat ?? 0;
   s.firstPasserSeat = null;
   s.log.push({ round: s.round, text: `Round ${s.round} begins.` });
-}
-
-/**
- * Pay upkeep from money production plus storage. If that is not enough, trade
- * other resources at 3:1, and only then give up sectors, cheapest first.
- * (In the board game the player picks what to give up; here it is automatic so
- * the round never waits on anyone.)
- */
-function payUpkeep(s: GameState, p: Player): void {
-  const balance = () => p.storage.money + production(p, 'money') - upkeep(p);
-  const notes: string[] = [];
-  while (balance() < 0) {
-    const tradable = (['science', 'materials'] as const)
-      .filter((r) => p.storage[r] >= TRADE_RATE)
-      .sort((a, b) => p.storage[b] - p.storage[a])[0];
-    if (tradable) {
-      p.storage[tradable] -= TRADE_RATE;
-      p.storage.money += 1;
-      notes.push(`traded ${TRADE_RATE} ${tradable}`);
-      continue;
-    }
-    const giveUp = s.sectors
-      .filter((x) => x.owner === p.id && x.kind !== 'home')
-      .sort((a, b) => a.vp - b.vp || a.planets.filter((x) => x.cube).length - b.planets.filter((x) => x.cube).length)[0];
-    if (!giveUp) break;
-    releaseSector(giveUp, p);
-    p.discsOnTrack += 1;
-    notes.push(`gave up a ${giveUp.vp} VP sector`);
-  }
-  const paid = Math.max(0, balance());
-  s.log.push({
-    round: s.round,
-    text: `Upkeep: ${p.name} paid ${upkeep(p)} and has ${paid} money${notes.length ? ` (short on money: ${summarize(notes)})` : ''}.`,
-  });
-  p.storage.money = paid;
 }
 
 function finish(s: GameState): void {
@@ -489,8 +526,3 @@ export function roman(ring: Ring): string {
   return ['', 'I', 'II', 'III'][ring] ?? String(ring);
 }
 
-function summarize(notes: string[]): string {
-  const counts = new Map<string, number>();
-  for (const n of notes) counts.set(n, (counts.get(n) ?? 0) + 1);
-  return [...counts].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ');
-}

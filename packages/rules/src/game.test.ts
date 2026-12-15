@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { INFLUENCE_DISCS, POPULATION_PER_TRACK, STARTING_STORAGE, TRADE_RATE, UPKEEP, incomePreview, production, upkeep } from './economy.js';
-import { applyMove, canAct, createGame, scores, viewFor } from './game.js';
+import { INFLUENCE_DISCS, POPULATION_PER_TRACK, STARTING_STORAGE, TRADE_RATE, UPKEEP, incomePreview, production, upkeep, upkeepBalance } from './economy.js';
+import { applyMove, canAct, createGame, isShortOnUpkeep, scores, upgradeState, viewFor } from './game.js';
 import { hexEquals } from './hex.js';
 import { explorableZones, influenceTargets, sectorAt, validRotations, wormholeConnected } from './map.js';
 import { RING_TILE_IDS, TILES, rotatedWormholes } from './tiles.js';
@@ -205,29 +205,134 @@ test('upkeep charges for every disc out; science and materials come in', () => {
   assert.equal(s.activeSeat, 1, 'first to pass starts the next round');
 });
 
-test('a broke player trades and then gives up sectors instead of going negative', () => {
+/** A game where Áron has expanded, then lost his savings, and both have passed: upkeep is waiting on him. */
+function brokeAtUpkeep(): GameState {
   let s = twoPlayerGame();
-  // Grab lots of sectors to push upkeep up.
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 4; i++) {
     if (canAct(s, 'a') && player(s, 'a').discsOnTrack >= 2) s = exploreAndPlace(s, 'a', true);
     if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass' });
   }
   const a = player(s, 'a');
-  // Empty the bank so upkeep can't be paid from storage.
-  a.storage = { money: 0, science: 0, materials: 0 };
-  const owned = s.sectors.filter((x) => x.owner === 'a').length;
-  const short = production(a, 'money') - upkeep(a) < 0;
+  a.storage = { money: 0, science: 6, materials: 0 };
   if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass' });
+  return must(s, 'a', { type: 'pass' });
+}
+
+test('upkeep waits only for players who are short, and they choose how to pay', () => {
+  let s = brokeAtUpkeep();
+  const a = player(s, 'a');
+  assert.ok(upkeepBalance(a) < 0, 'the setup leaves Áron short');
+  assert.equal(s.phase, 'upkeep');
+  assert.deepEqual(s.upkeepPending, ['a']);
+  assert.equal(s.round, 1, 'the round has not ended yet');
+
+  // Nobody takes actions during upkeep, and Bence (who can pay) cannot give anything up.
+  assert.match(refused(s, 'b', { type: 'pass' }), /upkeep/);
+  const bHome = home(s, 'b');
+  assert.match(refused(s, 'b', { type: 'abandonSector', q: bHome.q, r: bHome.r }), /can pay/);
+
+  // Áron decides: give up the sector of his choice, then trade if still short.
+  const choice = s.sectors.filter((x) => x.owner === 'a' && x.kind === 'sector').sort((x, y) => y.vp - x.vp)[0]!;
+  s = must(s, 'a', { type: 'abandonSector', q: choice.q, r: choice.r });
+  assert.equal(sectorAt(s, choice)!.owner, null, 'his pick, even the most valuable one');
+  while (s.phase === 'upkeep' && upkeepBalance(player(s, 'a')) < 0) {
+    const r = applyMove(s, 'a', { type: 'trade', from: 'science', to: 'money', amount: 1 });
+    if (r.ok) {
+      s = r.state;
+      continue;
+    }
+    const next = s.sectors.find((x) => x.owner === 'a')!;
+    s = must(s, 'a', { type: 'abandonSector', q: next.q, r: next.r });
+  }
+  assert.equal(s.phase, 'actions');
+  assert.equal(s.round, 2);
+  assert.deepEqual(s.upkeepPending, []);
+  assert.ok(player(s, 'a').storage.money >= 0);
+});
+
+test('you cannot give up more than you need to', () => {
+  let s = brokeAtUpkeep();
+  // Trade until the money is covered: upkeep then finishes on its own.
+  while (s.phase === 'upkeep' && player(s, 'a').storage.science >= TRADE_RATE) {
+    s = must(s, 'a', { type: 'trade', from: 'science', to: 'money', amount: 1 });
+  }
+  if (s.phase === 'actions') {
+    const mine = s.sectors.find((x) => x.owner === 'a')!;
+    assert.match(refused(s, 'a', { type: 'abandonSector', q: mine.q, r: mine.r }), /only give up sectors during upkeep/);
+  }
+});
+
+test('several short players resolve at the same time, in any order', () => {
+  let s = twoPlayerGame();
   s = must(s, 'a', { type: 'pass' });
-  const a2 = player(s, 'a');
-  assert.ok(a2.storage.money >= 0);
-  if (short) assert.ok(s.sectors.filter((x) => x.owner === 'a').length < owned, 'gave up a sector');
+  for (const p of s.players) {
+    p.storage = { money: 0, science: 3, materials: 3 };
+    p.discsOnTrack = 2; // pretend lots of discs are out, so upkeep is high
+  }
+  s = must(s, 'b', { type: 'pass' });
+  assert.equal(s.phase, 'upkeep');
+  assert.deepEqual([...s.upkeepPending].sort(), ['a', 'b']);
+  // Bence resolves first even though Áron sits first.
+  for (const id of ['b', 'a']) {
+    while (s.upkeepPending.includes(id)) {
+      const p = player(s, id);
+      const from = p.storage.science >= TRADE_RATE ? 'science' : p.storage.materials >= TRADE_RATE ? 'materials' : null;
+      if (from) s = must(s, id, { type: 'trade', from, to: 'money', amount: 1 });
+      else {
+        const sec = s.sectors.find((x) => x.owner === id)!;
+        s = must(s, id, { type: 'abandonSector', q: sec.q, r: sec.r });
+      }
+    }
+  }
+  assert.equal(s.phase, 'actions');
+  assert.equal(s.round, 2);
+});
+
+test('nobody short: the round ends straight away', () => {
+  let s = twoPlayerGame();
+  s = must(s, 'a', { type: 'pass' });
+  s = must(s, 'b', { type: 'pass' });
+  assert.equal(s.phase, 'actions');
+  assert.equal(s.round, 2);
+});
+
+test('a player with nothing left to trade or give up does not block the round', () => {
+  let s = twoPlayerGame();
+  s = must(s, 'a', { type: 'pass' });
+  const b = player(s, 'b');
+  b.storage = { money: 0, science: 0, materials: 0 };
+  b.discsOnTrack = 0;
+  for (const x of s.sectors) if (x.owner === 'b') x.owner = null;
+  assert.equal(isShortOnUpkeep(s, b), false);
+  s = must(s, 'b', { type: 'pass' });
+  assert.equal(s.round, 2);
+  assert.equal(player(s, 'b').storage.money, 0);
+});
+
+test('games saved before the upkeep phase still load', () => {
+  const old = { ...twoPlayerGame(), schemaVersion: 2 } as Record<string, unknown>;
+  delete old.phase;
+  delete old.upkeepPending;
+  const up = upgradeState(old)!;
+  assert.equal(up.phase, 'actions');
+  assert.deepEqual(up.upkeepPending, []);
+  assert.equal(upgradeState({ schemaVersion: 1 }), null);
 });
 
 test('a whole game ends after the last round with a winner', () => {
   let s = twoPlayerGame(7);
   let guard = 0;
   while (s.status === 'playing' && guard++ < 2000) {
+    if (s.phase === 'upkeep') {
+      const id = s.upkeepPending[0]!;
+      const p = player(s, id);
+      const from = p.storage.science >= TRADE_RATE ? 'science' : p.storage.materials >= TRADE_RATE ? 'materials' : null;
+      const cheapest = s.sectors.filter((x) => x.owner === id).sort((x, y) => x.vp - y.vp)[0]!;
+      s = from
+        ? must(s, id, { type: 'trade', from, to: 'money', amount: 1 })
+        : must(s, id, { type: 'abandonSector', q: cheapest.q, r: cheapest.r });
+      continue;
+    }
     if (s.pending) {
       s = must(s, s.pending.playerId, { type: 'placeSector', rotation: s.pending.rotations[0]!, takeControl: true });
       continue;

@@ -5,7 +5,9 @@ import type { DiscordChannel, EmailChannel, PushChannel } from './channels.js';
 export type GameEvent =
   /** It is now `playerId`'s turn. */
   | { kind: 'turn'; game: GameState; playerId: string; online: ReadonlySet<string> }
-  | { kind: 'gameOver'; game: GameState; online: ReadonlySet<string> };
+  | { kind: 'gameOver'; game: GameState; online: ReadonlySet<string> }
+  /** These players can't pay upkeep and the round is waiting for them. */
+  | { kind: 'upkeep'; game: GameState; playerIds: string[]; online: ReadonlySet<string> };
 
 export interface Notifier {
   /** Never throws: a failed notification must not break the game. */
@@ -85,6 +87,33 @@ export function createNotifier(opts: NotifierOptions): Notifier {
           }
           if (!event.online.has(player.id)) {
             jobs.push(sendPrivate(player, contact, 'Your turn in Eclipsed', `It's your turn in round ${game.round} of 8.`, url));
+          }
+          await Promise.all(jobs);
+          return;
+        }
+
+        if (event.kind === 'upkeep') {
+          const jobs: Promise<void>[] = [];
+          const mentions: string[] = [];
+          const labels: string[] = [];
+          for (const id of event.playerIds) {
+            const player = game.players.find((p) => p.id === id);
+            if (!player) continue;
+            const contact = await opts.store.getContact(id);
+            if (contact?.discordUserId) mentions.push(contact.discordUserId);
+            labels.push(contact?.discordUserId ? `<@${contact.discordUserId}>` : `**${plain(player.name)}**`);
+            if (!event.online.has(id)) {
+              jobs.push(
+                sendPrivate(player, contact, 'Eclipsed: upkeep is waiting for you', `You can't pay upkeep for round ${game.round}. Trade resources or give up sectors to continue.`, url),
+              );
+            }
+          }
+          if (webhook && labels.length > 0) {
+            jobs.push(
+              attempt('Discord upkeep post', () =>
+                opts.discord!.post(webhook, `${labels.join(' and ')}: you can't pay upkeep for round ${game.round}. The next round starts once you trade or give up sectors.\n${url}`, mentions),
+              ),
+            );
           }
           await Promise.all(jobs);
           return;

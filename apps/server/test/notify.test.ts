@@ -125,3 +125,18 @@ test('the Discord webhook payload never allows @everyone', async () => {
   assert.deepEqual(body.allowed_mentions, { parse: [], users: [] });
   await assert.rejects(discordWebhook(fakeFetch).post('https://evil.example/api/webhooks/1/x', 'hi', []));
 });
+
+test('upkeep: everyone who is short gets pinged, privately only while away', async () => {
+  const { store, notifier, sent } = await setup();
+  const game = startedGame();
+  await store.saveGameSettings({ gameId: game.id, discordWebhookUrl: WEBHOOK });
+  await store.saveContact({ playerId: 'alice', email: 'alice@example.com', discordUserId: '111111111111111111', push: [] });
+  await store.saveContact({ playerId: 'bob', email: 'bob@example.com', discordUserId: null, push: [] });
+
+  await notifier.notify({ kind: 'upkeep', game, playerIds: ['alice', 'bob'], online: new Set(['alice']) });
+
+  assert.equal(sent.discord.length, 1);
+  assert.match(sent.discord[0]!.content, /^<@111111111111111111> and \*\*Bob\*\*: you can't pay upkeep/);
+  assert.deepEqual(sent.discord[0]!.mentions, ['111111111111111111']);
+  assert.deepEqual(sent.email, ['bob@example.com: Eclipsed: upkeep is waiting for you']);
+});
