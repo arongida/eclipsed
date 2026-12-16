@@ -4,4 +4,7 @@ export * from './rng.js';
 export * from './tiles.js';
 export * from './economy.js';
 export * from './map.js';
+export * from './ships.js';
+export * from './tech.js';
+export * from './combat.js';
 export * from './game.js';

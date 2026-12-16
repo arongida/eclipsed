@@ -2,7 +2,7 @@
 
 An online 4X inspired by the board game *Eclipse*, made for playing with friends over days: take your turn when you have a minute, and the game waits for everyone else.
 
-So far: players join from a link and play 8 rounds of exploring and expanding, with Eclipse's economy; the game survives everyone leaving and the server restarting; and players get told when it's their turn (Discord, email, browser push).
+So far: players join from a link and play 8 rounds of exploring, expanding, researching and fighting, with Eclipse's economy; the game survives everyone leaving and the server restarting; and players get told when it's their turn (Discord, email, browser push).
 
 ## How a round plays
 
@@ -11,9 +11,15 @@ So far: players join from a link and play 8 rounds of exploring and expanding, w
   - **Influence:** up to 2 times, put a disc on an uncontrolled sector connected to yours by a wormhole, or take a disc back from one of your sectors. Also readies up to 2 colony ships.
 - **Any time in the action phase, not just on your turn:** use colony ships to move population cubes onto planets in your sectors (more cubes off a track = more production), and trade any resource 3:1.
 - **Upkeep, once everyone has passed:** upkeep is paid from money production plus storage. Anyone who can't pay chooses how to cover it: trade science or materials 3:1 into money, and/or give up sectors of their choice (click them on the map). All short players do this at the same time, and the round waits until nobody is short; players who can pay don't have to do anything. Short players are pinged on Discord, email or push. Then science and materials come in, discs on actions come back and colony ships are readied.
-- **Scoring:** after round 8, the VP of the sectors you control. Ships, combat, research and the Galactic Center come in step 4.
+  - **Research:** buy one tech from the shared market with science. Each tech you own in a category (military, grid, nano) makes the next one there cheaper. The market refills each round from a hidden bag.
+  - **Upgrade:** change your interceptor, cruiser and dreadnought designs, placing up to 2 new parts (removing is free). Every design needs a drive and enough energy.
+  - **Build:** up to 2 ships in sectors you control, paid in materials.
+  - **Move:** up to 3 times, move one ship as far as its drive allows through wormholes. Each hostile ship pins one of yours, and entering a sector with hostile ships ends the move.
+- **Combat, once everyone has passed:** every sector with ships of different sides fights, automatically, on the server. Ships fire in initiative order (the defender wins ties); a die hits on 6, never on 1, otherwise when roll + computer − the target's shields reaches 6. Damage goes to the most valuable ship it can destroy, else the most valuable one it can hit. Ships alone in an enemy sector then bomb its population, and a player left alone in an empty sector takes it. Everyone who fought draws reputation tiles (more for kills), keeping the best one, hidden from others. Every battle can be replayed shot by shot from the panel.
+- **Guardians:** Ancients and Guardians start on some explored sectors, and a Center Defense ship guards the Galactic Center. You can't take those sectors until you beat them.
+- **Scoring:** after round 8: the VP of the sectors you control, your reputation tiles, and 4+ techs in one category.
 
-The tile set and all numbers (production, upkeep, starting resources) are this project's own, tuned to keep Eclipse's feel; they live in `packages/rules/src/tiles.ts` and `economy.ts`.
+The tile set, techs, ship parts and all numbers are this project's own, tuned to keep Eclipse's feel; they live in `packages/rules/src/tiles.ts`, `economy.ts`, `tech.ts` and `ships.ts`.
 
 ## How it fits together
 
@@ -107,7 +113,7 @@ Keep the app on **one machine** (`--ha=false`). Colyseus keeps open rooms in mem
 1. **Skeleton:** rooms, turns, saving, restart-safe. ✅
 2. **Turn notifications:** Discord channel webhook with @mentions, email, browser push. ✅
 3. **Galaxy & economy:** ringed sector stacks, wormholes, influence discs, upkeep, population tracks, colony ships, trade. ✅
-4. **Ships & combat:** research, blueprints, build/move, combat on the server with an animated replay.
+4. **Ships & combat:** research, blueprints, build/move, combat on the server with an animated replay, Ancients and Guardians, reputation. ✅
 5. **Full round loop:** reactions, upkeep and cleanup, scoring.
 6. **Depth & polish:** alien species, rare techs, diplomacy, discoveries, art.
 

@@ -1,0 +1,248 @@
+import { shipsAt } from './map.js';
+import { nextRandom, shuffle } from './rng.js';
+import { NPC_STATS, SHIP_CLASSES, blueprintStats, isNpc, type ShipStats } from './ships.js';
+import type { BattleEvent, BattleReport, BattleShip, GameState, Player, Sector, Ship } from './types.js';
+
+/** At most this many reputation tiles kept per player. */
+export const REPUTATION_SLOTS = 4;
+/** At most this many reputation tiles drawn after one battle. */
+export const REPUTATION_MAX_DRAW = 5;
+/** VP values in the reputation bag. */
+export const REPUTATION_TILES: number[] = [
+  ...Array<number>(12).fill(1),
+  ...Array<number>(10).fill(2),
+  ...Array<number>(8).fill(3),
+  ...Array<number>(4).fill(4),
+];
+
+const MAX_ENGAGEMENT_ROUNDS = 40;
+
+/** How much a ship is worth to shoot first: bigger ships draw fire. */
+const KIND_VALUE: Record<string, number> = { interceptor: 1, ancient: 1, cruiser: 2, guardian: 2, dreadnought: 3, gcds: 4 };
+
+export function shipStats(s: GameState, ship: Ship): ShipStats {
+  if (isNpc(ship.owner)) return NPC_STATS[ship.owner];
+  const p = s.players.find((x) => x.id === ship.owner);
+  if (!p || !ship.type) return { initiative: 0, move: 0, hull: 0, computer: 0, shield: 0, cannons: [], energy: 0 };
+  return blueprintStats(ship.type, p.blueprints[ship.type]);
+}
+
+export function shipKind(ship: Ship): string {
+  return ship.type ?? ship.owner;
+}
+
+/** Who must fight where: sectors holding ships of two or more owners. */
+export function contestedSectors(s: GameState): Sector[] {
+  return s.sectors.filter((sec) => new Set(shipsAt(s, sec).map((x) => x.owner)).size >= 2);
+}
+
+function roll(s: GameState): number {
+  const r = nextRandom(s.rngSeed);
+  s.rngSeed = r.seed;
+  return Math.floor(r.value * 6) + 1;
+}
+
+interface Unit {
+  ship: Ship;
+  stats: ShipStats;
+  damage: number;
+  side: 0 | 1;
+  alive: boolean;
+}
+
+/** A shot hits on a 6, never on a 1, otherwise when roll + computer − shield reaches 6. */
+export function isHit(rollValue: number, computer: number, shield: number): boolean {
+  if (rollValue === 6) return true;
+  if (rollValue === 1) return false;
+  return rollValue + computer - shield >= 6;
+}
+
+/**
+ * Pick a target automatically: finish off the most valuable ship this shot destroys;
+ * otherwise keep hitting the most valuable ship it can hit, most damaged first.
+ */
+function chooseTarget(enemies: Unit[], rollValue: number, computer: number, damage: number): Unit | null {
+  const hittable = enemies.filter((e) => e.alive && isHit(rollValue, computer, e.stats.shield));
+  if (hittable.length === 0) return null;
+  const value = (u: Unit) => KIND_VALUE[shipKind(u.ship)] ?? 1;
+  const kills = hittable.filter((e) => e.damage + damage > e.stats.hull);
+  const pool = kills.length > 0 ? kills : hittable;
+  return [...pool].sort((a, b) => value(b) - value(a) || b.damage - a.damage)[0] ?? null;
+}
+
+/**
+ * Fight one battle between two owners in a sector. Ships fire in initiative order
+ * (the defender wins ties) until one side is gone, or neither can hurt the other.
+ * Mutates `s.ships` and the random seed; returns the report and who destroyed what.
+ */
+function fight(s: GameState, sector: Sector, defender: string, attacker: string): { report: BattleReport; kills: Record<string, number> } {
+  const here = shipsAt(s, sector);
+  const units: Unit[] = here
+    .filter((x) => x.owner === defender || x.owner === attacker)
+    .map((ship) => ({ ship, stats: shipStats(s, ship), damage: 0, side: ship.owner === defender ? 0 : 1, alive: true }));
+  const toBattleShip = (u: Unit): BattleShip => ({ id: u.ship.id, owner: u.ship.owner, kind: shipKind(u.ship), hull: u.stats.hull });
+  const report: BattleReport = {
+    round: s.round,
+    q: sector.q,
+    r: sector.r,
+    sides: [
+      { owner: defender, ships: units.filter((u) => u.side === 0).map(toBattleShip) },
+      { owner: attacker, ships: units.filter((u) => u.side === 1).map(toBattleShip) },
+    ],
+    events: [],
+    winner: null,
+    reputationDraws: {},
+  };
+  const kills: Record<string, number> = { [defender]: 0, [attacker]: 0 };
+  const events: BattleEvent[] = report.events;
+  const sideAlive = (side: 0 | 1) => units.some((u) => u.side === side && u.alive);
+  const armed = (side: 0 | 1) => units.some((u) => u.side === side && u.alive && u.stats.cannons.length > 0);
+  // Higher initiative first; the defender wins ties; bigger ships before smaller ones.
+  const order = [...units].sort(
+    (a, b) =>
+      b.stats.initiative - a.stats.initiative ||
+      a.side - b.side ||
+      (KIND_VALUE[shipKind(b.ship)] ?? 0) - (KIND_VALUE[shipKind(a.ship)] ?? 0),
+  );
+
+  for (let n = 1; n <= MAX_ENGAGEMENT_ROUNDS && sideAlive(0) && sideAlive(1); n++) {
+    if (!armed(0) && !armed(1)) break;
+    events.push({ kind: 'round', n });
+    for (const shooter of order) {
+      if (!shooter.alive) continue;
+      const enemies = units.filter((u) => u.side !== shooter.side);
+      for (const damage of shooter.stats.cannons) {
+        if (!enemies.some((e) => e.alive)) break;
+        const r = roll(s);
+        const target = chooseTarget(enemies, r, shooter.stats.computer, damage);
+        let destroyed = false;
+        if (target) {
+          target.damage += damage;
+          if (target.damage > target.stats.hull) {
+            target.alive = false;
+            destroyed = true;
+            kills[shooter.ship.owner] = (kills[shooter.ship.owner] ?? 0) + bounty(target.ship);
+          }
+        }
+        events.push({ kind: 'shot', shooter: shooter.ship.id, target: target?.ship.id ?? null, roll: r, damage, hit: !!target, destroyed });
+      }
+    }
+  }
+
+  const dead = new Set(units.filter((u) => !u.alive).map((u) => u.ship.id));
+  s.ships = s.ships.filter((x) => !dead.has(x.id));
+  report.winner = sideAlive(0) && !sideAlive(1) ? defender : sideAlive(1) && !sideAlive(0) ? attacker : null;
+  return { report, kills };
+}
+
+function bounty(ship: Ship): number {
+  if (isNpc(ship.owner)) return NPC_STATS[ship.owner].bounty;
+  return ship.type ? SHIP_CLASSES[ship.type].bounty : 1;
+}
+
+function ownerName(s: GameState, owner: string): string {
+  if (isNpc(owner)) return NPC_STATS[owner].name + 's';
+  return s.players.find((p) => p.id === owner)?.name ?? 'Someone';
+}
+
+/** Draw reputation tiles and keep the best one; the rest go back into the bag. */
+function drawReputation(s: GameState, p: Player, count: number): void {
+  const drawn = s.reputationBag.splice(0, Math.min(count, s.reputationBag.length)).sort((a, b) => b - a);
+  if (drawn.length === 0) return;
+  const best = drawn[0]!;
+  const returned = drawn.slice(1);
+  if (p.reputation.length < REPUTATION_SLOTS) {
+    p.reputation.push(best);
+  } else {
+    const lowest = Math.min(...p.reputation);
+    if (best > lowest) {
+      p.reputation.splice(p.reputation.indexOf(lowest), 1, best);
+      returned.push(lowest);
+    } else {
+      returned.push(best);
+    }
+  }
+  p.reputation.sort((a, b) => b - a);
+  const reshuffled = shuffle([...s.reputationBag, ...returned], s.rngSeed);
+  s.reputationBag = reshuffled.items;
+  s.rngSeed = reshuffled.seed;
+}
+
+/**
+ * The combat phase, after everyone has passed: every contested sector fights it out,
+ * then ships alone in an enemy sector bomb its population, and a lone player may take
+ * control of an empty sector their ships hold. All automatic, so nobody waits.
+ */
+export function runCombatPhase(s: GameState): void {
+  s.battles = [];
+  // Inner rings first, like the board game resolves sectors in descending order.
+  const contested = contestedSectors(s).sort((a, b) => b.vp - a.vp);
+  for (const sector of contested) {
+    let owners = [...new Set(shipsAt(s, sector).map((x) => x.owner))];
+    const drawsBy: Record<string, number> = {};
+    while (owners.length >= 2) {
+      // The sector's owner (or its guards) defends; the most recent arrival attacks first.
+      const npc = owners.find((o) => isNpc(o));
+      const defender = owners.find((o) => o === sector.owner) ?? npc ?? owners[0]!;
+      const newest = (o: string) => Math.max(...shipsAt(s, sector).filter((x) => x.owner === o).map((x) => Number(x.id.slice(1)) || 0));
+      const attacker = owners.filter((o) => o !== defender).sort((a, b) => newest(b) - newest(a))[0]!;
+      const { report, kills } = fight(s, sector, defender, attacker);
+      for (const o of [defender, attacker]) {
+        if (isNpc(o)) continue;
+        drawsBy[o] = Math.min(REPUTATION_MAX_DRAW, (drawsBy[o] ?? 0) + 1 + (kills[o] ?? 0));
+      }
+      report.reputationDraws = Object.fromEntries([defender, attacker].filter((o) => !isNpc(o)).map((o) => [o, drawsBy[o] ?? 0]));
+      s.battles.push(report);
+      const result = report.winner ? `${ownerName(s, report.winner)} won` : 'nobody could finish the fight';
+      s.log.push({ round: s.round, text: `Battle: ${ownerName(s, attacker)} attacked ${ownerName(s, defender)}; ${result}.` });
+      owners = [...new Set(shipsAt(s, sector).map((x) => x.owner))];
+      if (!report.winner) break;
+    }
+    for (const [pid, n] of Object.entries(drawsBy)) {
+      const p = s.players.find((x) => x.id === pid);
+      if (p && n > 0) drawReputation(s, p, n);
+    }
+  }
+
+  // Ships left alone in someone else's sector bomb its population.
+  for (const sector of s.sectors) {
+    const owners = [...new Set(shipsAt(s, sector).map((x) => x.owner))];
+    if (owners.length !== 1) continue;
+    const invader = owners[0]!;
+    if (isNpc(invader) || !sector.owner || sector.owner === invader) continue;
+    const defender = s.players.find((p) => p.id === sector.owner);
+    if (!defender) continue;
+    let destroyed = 0;
+    for (const ship of shipsAt(s, sector)) {
+      const st = shipStats(s, ship);
+      for (const _ of st.cannons) {
+        const planet = sector.planets.find((pl) => pl.cube);
+        if (!planet) break;
+        if (isHit(roll(s), st.computer, 0)) {
+          defender.populationOnTrack[planet.cube!] += 1;
+          planet.cube = null;
+          destroyed++;
+        }
+      }
+    }
+    if (sector.planets.every((pl) => !pl.cube)) {
+      sector.owner = null;
+      defender.discsOnTrack += 1;
+      s.log.push({ round: s.round, text: `${ownerName(s, invader)} wiped out ${defender.name}'s population and the sector is lost.` });
+    } else if (destroyed > 0) {
+      s.log.push({ round: s.round, text: `${ownerName(s, invader)} destroyed ${destroyed} of ${defender.name}'s population cubes.` });
+    }
+  }
+
+  // A player alone in an uncontrolled sector takes it, if they have a disc to spare.
+  for (const sector of s.sectors) {
+    if (sector.owner) continue;
+    const owners = [...new Set(shipsAt(s, sector).map((x) => x.owner))];
+    if (owners.length !== 1 || isNpc(owners[0]!)) continue;
+    const p = s.players.find((x) => x.id === owners[0]);
+    if (!p || p.discsOnTrack <= 0) continue;
+    sector.owner = p.id;
+    p.discsOnTrack -= 1;
+    s.log.push({ round: s.round, text: `${p.name} took control of a ${sector.vp} VP sector after the fighting.` });
+  }
+}

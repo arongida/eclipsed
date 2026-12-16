@@ -31,6 +31,26 @@
       #notify-status { min-height: 18px; margin-top: 16px; font-size: 13px; color: #5fc46a; }
       #notify-status.error { color: #ff8a80; }
       #push-note { font-size: 13px; color: #8b97b0; }
+      .dialog { position: fixed; inset: 0; z-index: 5; display: none; align-items: center; justify-content: center; background: #05070dcc; }
+      .dialog.show { display: flex; }
+      .dialog .card { width: min(720px, 94vw); max-height: 90vh; overflow: auto; position: relative; }
+      .dialog h2 { margin: 0 0 4px; font-size: 18px; }
+      .dialog .close { position: absolute; top: 14px; right: 14px; padding: 4px 10px; color: #8b97b0; background: transparent; font-size: 20px; }
+      .dialog .status { min-height: 18px; margin-top: 14px; font-size: 13px; color: #ff8a80; }
+      .tech-cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+      .tech-col h3 { margin: 0 0 6px; font-size: 14px; text-transform: capitalize; }
+      .tech { border: 1px solid #2a3550; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; font-size: 13px; }
+      .tech.owned { opacity: 0.55; }
+      .tech b { display: block; font-size: 14px; }
+      .tech .meta { color: #8b97b0; margin: 2px 0 6px; }
+      .tech button { padding: 5px 10px; font-size: 13px; }
+      .bp { border: 1px solid #2a3550; border-radius: 8px; padding: 10px 12px; margin-top: 12px; }
+      .bp h3 { margin: 0 0 8px; font-size: 15px; display: flex; justify-content: space-between; }
+      .bp h3 span { font-weight: normal; font-size: 13px; color: #8b97b0; }
+      .bp .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+      .bp select { width: 100%; padding: 6px; color: #e8ecf4; background: #05070d; border: 1px solid #2a3550; border-radius: 6px; font-size: 12px; }
+      .bp select.changed { border-color: #e8c547; }
+      .bp .problem { color: #ff8a80; font-size: 12px; margin-top: 6px; }
     </style>
   </head>
   <body>
@@ -90,6 +110,29 @@
         </form>
 
         <div id="notify-status" role="status"></div>
+      </div>
+    </div>
+    <div id="research-dialog" class="dialog" role="dialog" aria-labelledby="research-title">
+      <div class="card">
+        <button class="close" type="button" aria-label="Close">×</button>
+        <h2 id="research-title">Research</h2>
+        <p id="research-intro">Pick one tech from the market. Each tech you own in a category makes the next one there cheaper, and 4+ in one category scores VP at the end.</p>
+        <div class="tech-cols" id="research-cols"></div>
+        <div class="status" role="status"></div>
+      </div>
+    </div>
+
+    <div id="upgrade-dialog" class="dialog" role="dialog" aria-labelledby="upgrade-title">
+      <div class="card">
+        <button class="close" type="button" aria-label="Close">×</button>
+        <h2 id="upgrade-title">Upgrade ships</h2>
+        <p>Place up to 2 new parts; removing parts is free. Every design needs a drive and enough energy. Changes apply to all your ships of that type.</p>
+        <div id="upgrade-blueprints"></div>
+        <div class="row" style="display:flex; gap:8px; margin-top:16px; align-items:center">
+          <button id="upgrade-confirm" type="button">Upgrade</button>
+          <span id="upgrade-count" style="font-size:13px; color:#8b97b0"></span>
+        </div>
+        <div class="status" role="status"></div>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

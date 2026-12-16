@@ -1,3 +1,4 @@
+import type { NpcKind } from './ships.js';
 import type { Planet, Resource, Ring } from './types.js';
 
 /**
@@ -7,8 +8,9 @@ import type { Planet, Resource, Ring } from './types.js';
  * Compact spec per tile: [id, vp, wormholes, planets]
  * - wormholes: six 0/1 flags in HEX_DIRECTIONS order (E, NE, NW, W, SW, SE) before rotation
  * - planets: m = money, s = science, x = materials, w = wild; uppercase = advanced
+ * - guards (optional): A = Ancient, G = Guardian, C = Center Defense; they must be beaten to take the sector
  */
-type Spec = readonly [id: string, vp: number, wormholes: string, planets: string];
+type Spec = readonly [id: string, vp: number, wormholes: string, planets: string, guards?: string];
 
 export interface TileDef {
   id: string;
@@ -16,48 +18,50 @@ export interface TileDef {
   vp: number;
   wormholes: boolean[];
   planets: Omit<Planet, 'cube'>[];
+  /** Non-player ships that start on this tile. */
+  guards: NpcKind[];
 }
 
 const RING_1: Spec[] = [
-  ['101', 4, '111011', 'msX'],
+  ['101', 4, '111011', 'msX', 'G'],
   ['102', 3, '110111', 'sxM'],
   ['103', 3, '101111', 'mwS'],
-  ['104', 4, '111101', 'xxS'],
+  ['104', 4, '111101', 'xxS', 'G'],
   ['105', 3, '011111', 'msx'],
   ['106', 3, '111110', 'smW'],
-  ['107', 4, '110111', 'wX'],
+  ['107', 4, '110111', 'wX', 'G'],
   ['108', 3, '111011', 'mmS'],
 ];
 
 const RING_2: Spec[] = [
   ['201', 2, '101101', 'ms'],
-  ['202', 3, '110110', 'xS'],
+  ['202', 3, '110110', 'xS', 'A'],
   ['203', 2, '011011', 'sx'],
   ['204', 2, '111001', 'mX'],
-  ['205', 3, '100111', 'w'],
+  ['205', 3, '100111', 'w', 'AA'],
   ['206', 2, '110101', 'mx'],
   ['207', 2, '101011', 'sM'],
-  ['208', 3, '011101', 'wm'],
+  ['208', 3, '011101', 'wm', 'A'],
   ['209', 2, '111010', 'x'],
   ['210', 2, '010111', 'ms'],
-  ['211', 3, '101110', 'sW'],
+  ['211', 3, '101110', 'sW', 'A'],
 ];
 
 const RING_3: Spec[] = [
   ['301', 1, '100101', 'm'],
-  ['302', 2, '101100', 's'],
+  ['302', 2, '101100', 's', 'A'],
   ['303', 1, '110100', 'x'],
   ['304', 1, '011010', 'mS'],
   ['305', 2, '100110', ''],
   ['306', 1, '101010', 'sx'],
   ['307', 1, '010101', 'M'],
-  ['308', 2, '110010', 'w'],
+  ['308', 2, '110010', 'w', 'A'],
   ['309', 1, '001101', 'ms'],
   ['310', 1, '100011', 'X'],
   ['311', 2, '011100', 'm'],
   ['312', 1, '101001', 's'],
   ['313', 1, '110001', 'xm'],
-  ['314', 2, '010110', ''],
+  ['314', 2, '010110', '', 'A'],
   ['315', 1, '001011', 'w'],
   ['316', 1, '100101', 'sS'],
   ['317', 2, '111000', 'x'],
@@ -65,12 +69,12 @@ const RING_3: Spec[] = [
 ];
 
 const HOME: Spec = ['home', 3, '111111', 'msxM'];
-const CENTER: Spec = ['center', 4, '111111', ''];
+const CENTER: Spec = ['center', 4, '111111', 'wsm', 'C'];
 
 const PLANET_CODES: Record<string, Resource | 'wild'> = { m: 'money', s: 'science', x: 'materials', w: 'wild' };
 
 function build(spec: Spec, ring: TileDef['ring']): TileDef {
-  const [id, vp, wormholes, planets] = spec;
+  const [id, vp, wormholes, planets, guards = ''] = spec;
   return {
     id,
     ring,
@@ -80,6 +84,7 @@ function build(spec: Spec, ring: TileDef['ring']): TileDef {
       type: PLANET_CODES[c.toLowerCase()] ?? 'wild',
       advanced: c !== c.toLowerCase(),
     })),
+    guards: [...guards].map((c): NpcKind => (c === 'G' ? 'guardian' : c === 'C' ? 'gcds' : 'ancient')),
   };
 }
 

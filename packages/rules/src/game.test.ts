@@ -66,7 +66,7 @@ test('setup: homes on ring II, settled, with one disc out', () => {
     materials: POPULATION_PER_TRACK - 1,
   });
   assert.deepEqual(a.storage, STARTING_STORAGE);
-  assert.ok(sectorAt(s, { q: 0, r: 0 })?.guarded);
+  assert.deepEqual(s.ships.map((x) => x.owner), ['gcds'], 'the Galactic Center starts defended');
 });
 
 // ---- Explore ------------------------------------------------------------------
@@ -168,7 +168,7 @@ test('influence takes connected sectors and readies colony ships', () => {
 
 test('influence refuses guarded or unconnected sectors and repeated sectors', () => {
   const s = twoPlayerGame();
-  assert.match(refused(s, 'a', { type: 'influence', steps: [{ from: 'track', to: { q: 0, r: 0 } }] }), /guarded|connected/);
+  assert.match(refused(s, 'a', { type: 'influence', steps: [{ from: 'track', to: { q: 0, r: 0 } }] }), /Enemy ships|connected/);
   const h = home(s, 'a');
   assert.match(
     refused(s, 'a', { type: 'influence', steps: [{ from: { q: h.q, r: h.r }, to: 'track' }, { from: { q: h.q, r: h.r }, to: 'track' }] }),

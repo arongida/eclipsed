@@ -11,8 +11,21 @@ import {
   upkeepBalance,
 } from './economy.js';
 import { HEX_DIRECTIONS, hexEquals, type Hex } from './hex.js';
-import { explorableZones, influenceTargets, ringOf, sectorAt, validRotations } from './map.js';
+import { REPUTATION_TILES, runCombatPhase, shipStats } from './combat.js';
+import {
+  connectedNeighbors,
+  explorableZones,
+  hostileShipsAt,
+  influenceTargets,
+  ringOf,
+  sectorAt,
+  shipsAt,
+  unpinnedCount,
+  validRotations,
+} from './map.js';
 import { shuffle } from './rng.js';
+import { SHIP_CLASSES, SHIP_TYPES, STARTING_BLUEPRINTS, blueprintProblem, type Blueprints, type ShipType } from './ships.js';
+import { ADVANCED_PLANET_TECH, TECHS, TECH_ROUND_DRAW, TECH_START_DRAW, allTechTiles, techCost, techVp } from './tech.js';
 import { RING_TILE_IDS, rotatedWormholes, tile } from './tiles.js';
 import {
   MAX_PLAYERS,
@@ -54,6 +67,12 @@ export function createGame(id: string, seed: number, now = new Date().toISOStrin
     pending: null,
     stacks: { 1: [], 2: [], 3: [] },
     discards: { 1: [], 2: [], 3: [] },
+    ships: [],
+    nextShipId: 1,
+    techMarket: [],
+    techBag: [],
+    reputationBag: [],
+    battles: [],
     rngSeed: seed >>> 0,
     log: [],
     winnerIds: [],
@@ -62,19 +81,33 @@ export function createGame(id: string, seed: number, now = new Date().toISOStrin
 
 /** Brings a game saved by an older version up to date, or returns null if it can't. */
 export function upgradeState(saved: unknown): GameState | null {
-  const s = saved as Partial<GameState> & { schemaVersion?: number };
-  if (s?.schemaVersion === SCHEMA_VERSION) return s as GameState;
+  const s = structuredClone(saved) as Record<string, unknown> & { schemaVersion?: number };
+  if (s?.schemaVersion === SCHEMA_VERSION) return s as unknown as GameState;
   if (s?.schemaVersion === 2) {
     // v3 added the simultaneous upkeep phase.
-    return { ...(s as GameState), schemaVersion: SCHEMA_VERSION, phase: 'actions', upkeepPending: [] };
+    Object.assign(s, { schemaVersion: 3, phase: 'actions', upkeepPending: [] });
+  }
+  if (s?.schemaVersion === 3) {
+    // v4 added ships, research and combat.
+    const g = s as unknown as GameState;
+    Object.assign(g, { schemaVersion: 4, ships: [], nextShipId: 1, techMarket: [], techBag: [], reputationBag: [], battles: [] });
+    for (const p of g.players) Object.assign(p, { techs: [], blueprints: structuredClone(STARTING_BLUEPRINTS), reputation: [] });
+    for (const sec of g.sectors) sec.guarded = false;
+    if (g.status !== 'lobby') setUpWarfare(g, false);
+    return g;
   }
   return null;
 }
 
+/** What `playerId` may see. Others' reputation values stay hidden until the game ends. */
 export function viewFor(state: GameState, playerId: string | null): PlayerView {
-  const { stacks, rngSeed: _seed, ...visible } = state;
+  const { stacks, rngSeed: _seed, techBag, reputationBag: _rep, ...visible } = state;
   const stackCounts = { 1: stacks[1].length, 2: stacks[2].length, 3: stacks[3].length };
-  return structuredClone({ ...visible, stackCounts, you: playerId });
+  const view = structuredClone({ ...visible, stackCounts, techBagCount: techBag.length, you: playerId });
+  if (state.status !== 'finished') {
+    for (const p of view.players) if (p.id !== playerId) p.reputation = p.reputation.map(() => 0);
+  }
+  return view;
 }
 
 /** Whose turn it is, or null outside the action phase. */
@@ -83,9 +116,12 @@ export function activePlayer(state: Pick<GameState, 'players' | 'activeSeat' | '
   return state.players.find((p) => p.seat === state.activeSeat) ?? null;
 }
 
+/** VP from sectors, reputation and tech tracks. In a view, others' hidden reputation counts as 0. */
 export function scores(state: Pick<GameState, 'players' | 'sectors'>): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const p of state.players) out[p.id] = 0;
+  for (const p of state.players) {
+    out[p.id] = (p.reputation ?? []).reduce((a, b) => a + b, 0) + techVp(p.techs ?? []);
+  }
   for (const s of state.sectors) if (s.owner && s.owner in out) out[s.owner] = (out[s.owner] ?? 0) + s.vp;
   return out;
 }
@@ -129,6 +165,14 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
       return trade(s, playerId, move.from, move.to, move.amount);
     case 'abandonSector':
       return abandonSector(s, playerId, { q: move.q, r: move.r });
+    case 'research':
+      return research(s, playerId, move.tech);
+    case 'upgrade':
+      return upgrade(s, playerId, move.changes);
+    case 'build':
+      return build(s, playerId, move.builds);
+    case 'move':
+      return moveShips(s, playerId, move.moves);
     case 'pass':
       return pass(s, playerId);
     default:
@@ -155,6 +199,9 @@ function join(s: GameState, playerId: string, rawName: string): string | null {
     discsOnTrack: INFLUENCE_DISCS,
     discsOnActions: 0,
     colonyShips: COLONY_SHIPS,
+    techs: [],
+    blueprints: structuredClone(STARTING_BLUEPRINTS),
+    reputation: [],
   });
   if (!s.hostId) s.hostId = playerId;
   s.log.push({ round: 0, text: `${name} joined.` });
@@ -173,8 +220,30 @@ function newSector(tileId: string, at: Hex, rotation: number, kind: Sector['kind
     wormholes: rotatedWormholes(tileId, rotation),
     planets: t.planets.map((p) => ({ ...p, cube: null })),
     owner: null,
-    guarded: kind === 'center',
+    guarded: false,
   };
+}
+
+function addShip(s: GameState, owner: string, type: ShipType | null, at: Hex): void {
+  s.ships.push({ id: `s${s.nextShipId++}`, owner, type, q: at.q, r: at.r });
+}
+
+/** Non-player ships that start on a tile (Ancients, Guardians, Center Defense). */
+function spawnGuards(s: GameState, sector: Sector): void {
+  for (const g of tile(sector.tileId).guards) addShip(s, g, null, sector);
+}
+
+/** Tech market, reputation bag and the Galactic Center's defenders. */
+function setUpWarfare(s: GameState, fresh: boolean): void {
+  const tech = shuffle(allTechTiles(), s.rngSeed);
+  const n = TECH_START_DRAW[s.players.length] ?? 10;
+  s.techMarket = tech.items.slice(0, n).sort();
+  s.techBag = tech.items.slice(n);
+  const rep = shuffle(REPUTATION_TILES, tech.seed);
+  s.reputationBag = rep.items;
+  s.rngSeed = rep.seed;
+  const center = s.sectors.find((x) => x.kind === 'center');
+  if (center && (fresh || !s.ships.some((x) => x.owner === 'gcds'))) spawnGuards(s, center);
 }
 
 function start(s: GameState, playerId: string): string | null {
@@ -206,6 +275,7 @@ function start(s: GameState, playerId: string): string | null {
     seed = shuffled.seed;
   }
   s.rngSeed = seed;
+  setUpWarfare(s, true);
   s.status = 'playing';
   s.phase = 'actions';
   s.upkeepPending = [];
@@ -298,9 +368,12 @@ function placeSector(s: GameState, playerId: string, rotation: number, takeContr
   if (!pending.rotations.includes(rotation)) return 'That rotation does not connect to one of your sectors.';
   const sector = newSector(pending.tileId, pending, rotation, 'sector');
   s.sectors.push(sector);
+  spawnGuards(s, sector);
   s.pending = null;
+  const guards = tile(sector.tileId).guards.length;
   let text = `${me.name} explored ring ${roman(pending.ring)} and placed a ${sector.vp} VP sector`;
-  if (takeControl && me.discsOnTrack > 0) {
+  if (guards > 0) text += ` guarded by ${guards} ship${guards === 1 ? '' : 's'}`;
+  if (takeControl && guards === 0 && me.discsOnTrack > 0) {
     sector.owner = playerId;
     me.discsOnTrack -= 1;
     text += ' and took control of it';
@@ -354,9 +427,9 @@ function influence(s: GameState, playerId: string, steps: InfluenceStep[]): stri
       const key = `${to.q},${to.r}`;
       if (used.has(key)) return 'Each sector can be used once per Influence action.';
       if (!influenceTargets(s, playerId).some((t) => hexEquals(t, to))) {
-        return to.guarded
-          ? 'That sector is guarded and cannot be influenced yet.'
-          : 'You can only influence an uncontrolled sector connected by a wormhole to one of yours.';
+        return hostileShipsAt(s, to, playerId).length > 0
+          ? 'Enemy ships are in that sector: defeat them first.'
+          : 'You can only influence an uncontrolled sector connected by a wormhole to one of yours, or one where only you have ships.';
       }
       used.add(key);
       to.owner = playerId;
@@ -386,8 +459,11 @@ function colonize(s: GameState, playerId: string, at: Hex, planetIndex: number, 
   const planet = sector.planets[planetIndex];
   if (!planet) return 'There is no such planet.';
   if (planet.cube) return 'That planet is already populated.';
-  if (planet.advanced) return 'Advanced planets need a tech first.';
   if (!RESOURCES.includes(cube)) return 'Unknown resource.';
+  if (planet.advanced) {
+    const needed = ADVANCED_PLANET_TECH[planet.type === 'wild' ? cube : planet.type];
+    if (!me.techs.includes(needed)) return `Advanced planets need ${TECHS[needed]?.name ?? 'a tech'} first.`;
+  }
   if (planet.type !== 'wild' && planet.type !== cube) return `That is a ${planet.type} planet.`;
   if (me.populationOnTrack[cube] <= 0) return `No ${cube} cubes left on your track.`;
   me.populationOnTrack[cube] -= 1;
@@ -428,6 +504,122 @@ function abandonSector(s: GameState, playerId: string, at: Hex): string | null {
   return null;
 }
 
+/** Research one tech from the market, paying science (cheaper for each tech you own in its category). */
+function research(s: GameState, playerId: string, techId: string): string | null {
+  const me = requireAction(s, playerId);
+  if (typeof me === 'string') return me;
+  const t = TECHS[techId];
+  if (!t || !s.techMarket.includes(techId)) return 'That tech is not in the market.';
+  if (me.techs.includes(techId)) return 'You already have that tech.';
+  const cost = techCost(techId, me.techs);
+  if (me.storage.science < cost) return `${t.name} costs ${cost} science.`;
+  const err = spendActionDisc(me);
+  if (err) return err;
+  me.storage.science -= cost;
+  me.techs.push(techId);
+  s.techMarket.splice(s.techMarket.indexOf(techId), 1);
+  s.log.push({ round: s.round, text: `${me.name} researched ${t.name} for ${cost} science.` });
+  advanceTurn(s);
+  return null;
+}
+
+export const UPGRADE_ACTIVATIONS = 2;
+export const BUILD_ACTIVATIONS = 2;
+export const MOVE_ACTIVATIONS = 3;
+
+/** Put up to 2 parts on your blueprints; taking parts off is free. */
+function upgrade(s: GameState, playerId: string, changes: { ship: ShipType; slot: number; part: string | null }[]): string | null {
+  const me = requireAction(s, playerId);
+  if (typeof me === 'string') return me;
+  if (!Array.isArray(changes) || changes.length === 0) return 'Choose at least one change.';
+  if (changes.filter((c) => c.part !== null).length > UPGRADE_ACTIVATIONS) return `Upgrade places at most ${UPGRADE_ACTIVATIONS} parts.`;
+  const next: Blueprints = structuredClone(me.blueprints);
+  for (const c of changes) {
+    if (!SHIP_TYPES.includes(c.ship)) return 'Unknown ship type.';
+    const bp = next[c.ship];
+    if (!Number.isInteger(c.slot) || c.slot < 0 || c.slot >= bp.length) return 'No such slot.';
+    bp[c.slot] = c.part;
+  }
+  for (const t of SHIP_TYPES) {
+    const problem = blueprintProblem(t, next[t], me.techs);
+    if (problem) return problem;
+  }
+  const err = spendActionDisc(me);
+  if (err) return err;
+  me.blueprints = next;
+  const placed = changes.filter((c) => c.part !== null).length;
+  s.log.push({ round: s.round, text: `${me.name} upgraded their ship designs (${placed} new part${placed === 1 ? '' : 's'}).` });
+  advanceTurn(s);
+  return null;
+}
+
+export function buildCost(p: Pick<Player, 'techs'>, type: ShipType): number {
+  return Math.max(1, SHIP_CLASSES[type].cost - (p.techs.includes('orbital-yards') ? 1 : 0));
+}
+
+/** Build up to 2 ships in sectors you control, paying materials. */
+function build(s: GameState, playerId: string, builds: { ship: ShipType; q: number; r: number }[]): string | null {
+  const me = requireAction(s, playerId);
+  if (typeof me === 'string') return me;
+  if (!Array.isArray(builds) || builds.length === 0) return 'Choose what to build.';
+  if (builds.length > BUILD_ACTIVATIONS) return `Build makes at most ${BUILD_ACTIVATIONS} ships.`;
+  let cost = 0;
+  for (const b of builds) {
+    if (!SHIP_TYPES.includes(b.ship)) return 'Unknown ship type.';
+    const sector = sectorAt(s, b);
+    if (!sector || sector.owner !== playerId) return 'You can only build in sectors you control.';
+    const have = s.ships.filter((x) => x.owner === playerId && x.type === b.ship).length;
+    const adding = builds.filter((x) => x.ship === b.ship).length;
+    if (have + adding > SHIP_CLASSES[b.ship].limit) return `You can have at most ${SHIP_CLASSES[b.ship].limit} ${SHIP_CLASSES[b.ship].name}s.`;
+    cost += buildCost(me, b.ship);
+  }
+  if (me.storage.materials < cost) return `That costs ${cost} materials.`;
+  const err = spendActionDisc(me);
+  if (err) return err;
+  me.storage.materials -= cost;
+  for (const b of builds) addShip(s, playerId, b.ship, b);
+  s.log.push({ round: s.round, text: `${me.name} built ${builds.map((b) => `a ${SHIP_CLASSES[b.ship].name}`).join(' and ')}.` });
+  advanceTurn(s);
+  return null;
+}
+
+/**
+ * Move up to 3 times; each activation moves one ship up to its drive's range through
+ * wormholes. Hostile ships pin yours (one each), and entering their sector ends the move.
+ */
+function moveShips(s: GameState, playerId: string, moves: { shipId: string; path: Hex[] }[]): string | null {
+  const me = requireAction(s, playerId);
+  if (typeof me === 'string') return me;
+  if (!Array.isArray(moves) || moves.length === 0) return 'Choose a ship to move.';
+  if (moves.length > MOVE_ACTIVATIONS) return `Move makes at most ${MOVE_ACTIVATIONS} moves.`;
+  const work = structuredClone(s.ships);
+  const board = { sectors: s.sectors, ships: work };
+  for (const m of moves) {
+    const ship = work.find((x) => x.id === m.shipId);
+    if (!ship || ship.owner !== playerId) return 'You can only move your own ships.';
+    const range = shipStats(s, ship).move;
+    if (!Array.isArray(m.path) || m.path.length === 0) return 'Choose where to move.';
+    if (m.path.length > range) return `That ship moves at most ${range}.`;
+    if (unpinnedCount(board, ship, playerId) <= 0) return 'That ship is pinned by enemy ships.';
+    let here = sectorAt(s, ship);
+    for (let i = 0; i < m.path.length; i++) {
+      const step = m.path[i]!;
+      const next = here && connectedNeighbors(s, here).find((n) => n.q === step.q && n.r === step.r);
+      if (!here || !next) return 'Ships move one wormhole connection at a time.';
+      if (i < m.path.length - 1 && hostileShipsAt(board, next, playerId).length > 0) return 'Ships must stop when they meet enemy ships.';
+      here = next;
+    }
+    ship.q = here!.q;
+    ship.r = here!.r;
+  }
+  const err = spendActionDisc(me);
+  if (err) return err;
+  s.ships = work;
+  s.log.push({ round: s.round, text: `${me.name} moved ${moves.length === 1 ? 'a ship' : `${moves.length} ships`}.` });
+  advanceTurn(s);
+  return null;
+}
+
 function pass(s: GameState, playerId: string): string | null {
   const me = requireAction(s, playerId);
   if (typeof me === 'string') return me;
@@ -462,8 +654,9 @@ export function isShortOnUpkeep(s: Pick<GameState, 'sectors'>, p: Player): boole
   return canTrade || canGiveUp;
 }
 
-/** Everyone has passed: start upkeep. It waits only for players who can't pay. */
+/** Everyone has passed: fight, then start upkeep. Upkeep waits only for players who can't pay. */
 function endRound(s: GameState): void {
+  runCombatPhase(s);
   s.phase = 'upkeep';
   s.upkeepPending = s.players.filter((p) => isShortOnUpkeep(s, p)).map((p) => p.id);
   if (s.upkeepPending.length > 0) {
@@ -500,6 +693,8 @@ function finishRound(s: GameState): void {
   }
   s.phase = 'actions';
   s.upkeepPending = [];
+  const draw = s.techBag.splice(0, TECH_ROUND_DRAW[s.players.length] ?? 4);
+  s.techMarket = [...s.techMarket, ...draw].sort();
 
   if (s.round >= ROUNDS) {
     finish(s);

@@ -1,5 +1,5 @@
 import { Room, type Client } from '@colyseus/core';
-import { activePlayer, applyMove, viewFor, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
+import { SHIP_TYPES, activePlayer, applyMove, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
 import { isValidToken, publicIdFromToken } from './identity.js';
 import { services } from './services.js';
 
@@ -130,6 +130,10 @@ function hexOf(v: unknown): { q: number; r: number } | null {
   return q === null || r === null ? null : { q, r };
 }
 
+function shipTypeOf(v: unknown): ShipType | null {
+  return SHIP_TYPES.find((t) => t === v) ?? null;
+}
+
 function resourceOf(v: unknown): (typeof RESOURCE_NAMES)[number] | null {
   return RESOURCE_NAMES.find((r) => r === v) ?? null;
 }
@@ -168,6 +172,45 @@ export function parseMove(payload: unknown): Move | null {
         steps.push({ from, to });
       }
       return { type: 'influence', steps };
+    }
+    case 'research':
+      return typeof m.tech === 'string' && m.tech.length < 40 ? { type: 'research', tech: m.tech } : null;
+    case 'upgrade': {
+      if (!Array.isArray(m.changes) || m.changes.length > 16) return null;
+      const changes: { ship: ShipType; slot: number; part: string | null }[] = [];
+      for (const raw of m.changes as unknown[]) {
+        const c = (raw ?? {}) as Record<string, unknown>;
+        const ship = shipTypeOf(c.ship);
+        const slot = int(c.slot);
+        const part = c.part === null ? null : typeof c.part === 'string' && c.part.length < 40 ? c.part : undefined;
+        if (!ship || slot === null || part === undefined) return null;
+        changes.push({ ship, slot, part });
+      }
+      return { type: 'upgrade', changes };
+    }
+    case 'build': {
+      if (!Array.isArray(m.builds) || m.builds.length > 4) return null;
+      const builds: { ship: ShipType; q: number; r: number }[] = [];
+      for (const raw of m.builds as unknown[]) {
+        const b = (raw ?? {}) as Record<string, unknown>;
+        const ship = shipTypeOf(b.ship);
+        const h = hexOf(b);
+        if (!ship || !h) return null;
+        builds.push({ ship, ...h });
+      }
+      return { type: 'build', builds };
+    }
+    case 'move': {
+      if (!Array.isArray(m.moves) || m.moves.length > 6) return null;
+      const moves: { shipId: string; path: { q: number; r: number }[] }[] = [];
+      for (const raw of m.moves as unknown[]) {
+        const mv = (raw ?? {}) as Record<string, unknown>;
+        if (typeof mv.shipId !== 'string' || !Array.isArray(mv.path) || mv.path.length > 6) return null;
+        const path = (mv.path as unknown[]).map(hexOf);
+        if (path.some((h) => !h)) return null;
+        moves.push({ shipId: mv.shipId, path: path as { q: number; r: number }[] });
+      }
+      return { type: 'move', moves };
     }
     case 'colonize': {
       const h = hexOf(m);

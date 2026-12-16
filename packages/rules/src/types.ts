@@ -1,5 +1,7 @@
+import type { Blueprints, NpcKind, ShipType } from './ships.js';
+
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -41,12 +43,61 @@ export interface Player {
   discsOnActions: number;
   /** Face-up colony ships. */
   colonyShips: number;
+  /** Researched techs, by id. */
+  techs: string[];
+  blueprints: Blueprints;
+  /** SECRET to other players: VP values of the reputation tiles kept. */
+  reputation: number[];
+}
+
+/** A ship on the map: a player's, or a non-player ship (Ancient, Guardian, Center Defense). */
+export interface Ship {
+  id: string;
+  /** A player id, or an NPC kind. */
+  owner: string | NpcKind;
+  /** null for NPC ships. */
+  type: ShipType | null;
+  q: number;
+  r: number;
+}
+
+export interface BattleShip {
+  id: string;
+  owner: string;
+  /** 'interceptor', 'cruiser', 'dreadnought', or an NPC kind. */
+  kind: string;
+  hull: number;
+}
+
+export type BattleEvent =
+  | { kind: 'round'; n: number }
+  | {
+      kind: 'shot';
+      shooter: string;
+      target: string | null;
+      roll: number;
+      damage: number;
+      hit: boolean;
+      destroyed: boolean;
+    };
+
+export interface BattleReport {
+  round: number;
+  q: number;
+  r: number;
+  /** The two sides, with their ships as they entered the battle. */
+  sides: { owner: string; ships: BattleShip[] }[];
+  events: BattleEvent[];
+  /** Owner left standing, or null if nobody could hurt anyone. */
+  winner: string | null;
+  /** Reputation tiles each player drew (values stay secret). */
+  reputationDraws: Record<string, number>;
 }
 
 export interface Planet {
   /** 'wild' takes a cube of any type. */
   type: Resource | 'wild';
-  /** Advanced planets need a tech before they can be colonized (step 4). */
+  /** Advanced planets need the matching Advanced tech before they can be colonized. */
   advanced: boolean;
   /** The track the cube on this planet came from, or null when empty. */
   cube: Resource | null;
@@ -66,7 +117,7 @@ export interface Sector {
   wormholes: boolean[];
   planets: Planet[];
   owner: string | null;
-  /** Cannot be controlled yet (the Galactic Center waits for combat in step 4). */
+  /** Legacy flag; NPC ships now guard sectors. Always false. */
   guarded: boolean;
 }
 
@@ -90,7 +141,7 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 3;
+  schemaVersion: 4;
   id: string;
   /** Number of moves applied. Used for optimistic saving. */
   version: number;
@@ -113,6 +164,16 @@ export interface GameState {
   stacks: Record<Ring, string[]>;
   /** Discarded tiles per ring, face up; shuffled back in when a stack runs out. */
   discards: Record<Ring, string[]>;
+  ships: Ship[];
+  nextShipId: number;
+  /** Techs anyone can research now. */
+  techMarket: string[];
+  /** SECRET: techs still in the bag. */
+  techBag: string[];
+  /** SECRET: reputation tiles still in the bag (their VP values). */
+  reputationBag: number[];
+  /** Battles fought in the last combat phase, for replays. */
+  battles: BattleReport[];
   /** SECRET: seed for the deterministic random number generator. */
   rngSeed: number;
   log: LogEntry[];
@@ -120,8 +181,9 @@ export interface GameState {
 }
 
 /** What one player is allowed to see. */
-export type PlayerView = Omit<GameState, 'stacks' | 'rngSeed'> & {
+export type PlayerView = Omit<GameState, 'stacks' | 'rngSeed' | 'techBag' | 'reputationBag'> & {
   stackCounts: Record<Ring, number>;
+  techBagCount: number;
   /** The id of the player this view was made for, or null for a spectator. */
   you: string | null;
 };
@@ -143,6 +205,10 @@ export type Move =
   | { type: 'colonize'; q: number; r: number; planet: number; cube: Resource }
   | { type: 'trade'; from: Resource; to: Resource; amount: number }
   | { type: 'abandonSector'; q: number; r: number }
+  | { type: 'research'; tech: string }
+  | { type: 'upgrade'; changes: { ship: ShipType; slot: number; part: string | null }[] }
+  | { type: 'build'; builds: { ship: ShipType; q: number; r: number }[] }
+  | { type: 'move'; moves: { shipId: string; path: { q: number; r: number }[] }[] }
   | { type: 'pass' };
 
 export type MoveResult = { ok: true; state: GameState } | { ok: false; error: string };

@@ -1,12 +1,12 @@
 import { HEX_DIRECTIONS, hexDistance, hexEquals, type Hex } from './hex.js';
 import { rotatedWormholes } from './tiles.js';
-import { MAP_RADIUS, type GameState, type Ring, type Sector } from './types.js';
+import { MAP_RADIUS, type GameState, type Ring, type Sector, type Ship } from './types.js';
 
-type Board = Pick<GameState, 'sectors'>;
+type Board = Pick<GameState, 'sectors'> & { ships?: Ship[] };
 
 const ORIGIN: Hex = { q: 0, r: 0 };
 
-export function sectorAt(board: Board, h: Hex): Sector | undefined {
+export function sectorAt(board: Pick<GameState, 'sectors'>, h: Hex): Sector | undefined {
   return board.sectors.find((s) => hexEquals(s, h));
 }
 
@@ -26,20 +26,56 @@ export function wormholeConnected(a: Sector, b: Sector): boolean {
   return d >= 0 && !!a.wormholes[d] && !!b.wormholes[(d + 3) % 6];
 }
 
-export function controlledBy(board: Board, playerId: string): Sector[] {
+/** Sectors reachable in one step through a wormhole connection. */
+export function connectedNeighbors(board: Pick<GameState, 'sectors'>, s: Sector): Sector[] {
+  const out: Sector[] = [];
+  for (const dir of HEX_DIRECTIONS) {
+    const n = sectorAt(board, { q: s.q + dir.q, r: s.r + dir.r });
+    if (n && wormholeConnected(s, n)) out.push(n);
+  }
+  return out;
+}
+
+export function controlledBy(board: Pick<GameState, 'sectors'>, playerId: string): Sector[] {
   return board.sectors.filter((s) => s.owner === playerId);
 }
 
+export function shipsAt(board: Board, h: Hex): Ship[] {
+  return (board.ships ?? []).filter((s) => s.q === h.q && s.r === h.r);
+}
+
+/** Ships in the sector that aren't yours: other players' and non-player ships. */
+export function hostileShipsAt(board: Board, h: Hex, playerId: string): Ship[] {
+  return shipsAt(board, h).filter((s) => s.owner !== playerId);
+}
+
 /**
- * Empty zones you can explore: next to a sector you control whose wormhole faces the zone.
- * A new tile can be turned to match, but your sector can't, so a zone with no wormhole
- * of yours facing it could never be connected: exploring it would always end in a discard.
- * (Ships will count too from step 4, and a Wormhole Generator tech could relax this.)
+ * Ships of yours in this sector that are free to leave. Each hostile ship pins one of
+ * yours; only the ones beyond that can move away.
+ */
+export function unpinnedCount(board: Board, h: Hex, playerId: string): number {
+  const mine = shipsAt(board, h).filter((s) => s.owner === playerId).length;
+  return Math.max(0, mine - hostileShipsAt(board, h, playerId).length);
+}
+
+/** You reach out from a sector you control, or one with an unpinned ship of yours. */
+export function hasPresence(board: Board, s: Sector, playerId: string): boolean {
+  return s.owner === playerId || unpinnedCount(board, s, playerId) > 0;
+}
+
+export function presenceSectors(board: Board, playerId: string): Sector[] {
+  return board.sectors.filter((s) => hasPresence(board, s, playerId));
+}
+
+/**
+ * Empty zones you can explore: next to a sector where you have presence and whose
+ * wormhole faces the zone. A new tile can be turned to match, but your sector can't,
+ * so a zone with no wormhole of yours facing it could never be connected.
  */
 export function explorableZones(board: Board, playerId: string): Hex[] {
   const seen = new Set<string>();
   const out: Hex[] = [];
-  for (const s of controlledBy(board, playerId)) {
+  for (const s of presenceSectors(board, playerId)) {
     HEX_DIRECTIONS.forEach((dir, d) => {
       if (!s.wormholes[d]) return;
       const n = { q: s.q + dir.q, r: s.r + dir.r };
@@ -52,24 +88,88 @@ export function explorableZones(board: Board, playerId: string): Hex[] {
   return out;
 }
 
-/** Rotations of `tileId` at `zone` that connect a wormhole to a sector `playerId` controls. */
+/** Rotations of `tileId` at `zone` that connect a wormhole to a sector where `playerId` has presence. */
 export function validRotations(board: Board, playerId: string, zone: Hex, tileId: string): number[] {
   const out: number[] = [];
   for (let rotation = 0; rotation < 6; rotation++) {
     const w = rotatedWormholes(tileId, rotation);
     const ok = HEX_DIRECTIONS.some((dir, d) => {
       const n = sectorAt(board, { q: zone.q + dir.q, r: zone.r + dir.r });
-      return !!n && n.owner === playerId && w[d] && n.wormholes[(d + 3) % 6];
+      return !!n && hasPresence(board, n, playerId) && w[d] && n.wormholes[(d + 3) % 6];
     });
     if (ok) out.push(rotation);
   }
   return out;
 }
 
-/** Uncontrolled sectors you could move an influence disc to. */
+/**
+ * Uncontrolled sectors you could move an influence disc to: no hostile ships there, and
+ * either holding a ship of yours, or connected by a wormhole to a sector where you have presence.
+ */
 export function influenceTargets(board: Board, playerId: string): Sector[] {
-  const mine = controlledBy(board, playerId);
-  return board.sectors.filter(
-    (s) => s.owner === null && !s.guarded && mine.some((m) => wormholeConnected(m, s)),
-  );
+  const presence = presenceSectors(board, playerId);
+  return board.sectors.filter((s) => {
+    if (s.owner !== null || hostileShipsAt(board, s, playerId).length > 0) return false;
+    if (shipsAt(board, s).some((x) => x.owner === playerId)) return true;
+    return presence.some((m) => wormholeConnected(m, s));
+  });
+}
+
+/**
+ * Where one ship could end a move of up to `steps` jumps through wormholes. Entering a
+ * sector with hostile ships ends the move there; nothing can pass through it.
+ */
+export function reachableSectors(board: Board, from: Hex, playerId: string, steps: number): Sector[] {
+  const start = sectorAt(board, from);
+  if (!start || steps <= 0) return [];
+  const best = new Map<string, number>([[`${start.q},${start.r}`, 0]]);
+  const out: Sector[] = [];
+  let frontier: Sector[] = [start];
+  for (let d = 1; d <= steps; d++) {
+    const next: Sector[] = [];
+    for (const s of frontier) {
+      for (const n of connectedNeighbors(board, s)) {
+        const key = `${n.q},${n.r}`;
+        if (best.has(key)) continue;
+        best.set(key, d);
+        out.push(n);
+        if (hostileShipsAt(board, n, playerId).length === 0) next.push(n);
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
+/** Shortest wormhole path for one ship from `from` to `to`, following the same stopping rules, or null. */
+export function findPath(board: Board, from: Hex, to: Hex, playerId: string, steps: number): Hex[] | null {
+  const start = sectorAt(board, from);
+  if (!start) return null;
+  const prev = new Map<string, string>();
+  const key = (h: Hex) => `${h.q},${h.r}`;
+  const seen = new Set([key(start)]);
+  let frontier: Sector[] = [start];
+  for (let d = 1; d <= steps && frontier.length; d++) {
+    const next: Sector[] = [];
+    for (const s of frontier) {
+      for (const n of connectedNeighbors(board, s)) {
+        if (seen.has(key(n))) continue;
+        seen.add(key(n));
+        prev.set(key(n), key(s));
+        if (n.q === to.q && n.r === to.r) {
+          const path: Hex[] = [];
+          let k: string | undefined = key(n);
+          while (k && k !== key(start)) {
+            const [q, r] = k.split(',').map(Number) as [number, number];
+            path.unshift({ q, r });
+            k = prev.get(k);
+          }
+          return path;
+        }
+        if (hostileShipsAt(board, n, playerId).length === 0) next.push(n);
+      }
+    }
+    frontier = next;
+  }
+  return null;
 }
