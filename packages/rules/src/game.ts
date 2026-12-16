@@ -261,7 +261,7 @@ function explore(s: GameState, playerId: string, zone: Hex): string | null {
   const me = requireAction(s, playerId);
   if (typeof me === 'string') return me;
   if (!explorableZones(s, playerId).some((z) => hexEquals(z, zone))) {
-    return 'You can only explore an empty zone next to a sector you control.';
+    return 'You can only explore an empty zone that a wormhole of one of your sectors points to.';
   }
   const ring = ringOf(zone);
   if (s.stacks[ring].length === 0 && s.discards[ring].length === 0) return `There are no ring ${roman(ring)} sectors left.`;

@@ -88,6 +88,30 @@ test('explore draws from the ring stack, then waits for placement', () => {
   }
 });
 
+test('only zones a wormhole of yours points to can be explored', () => {
+  const s = twoPlayerGame();
+  const h = home(s, 'a');
+  // Close one of the home's wormholes: the zone behind it is no longer explorable.
+  h.wormholes = [false, true, true, true, true, true];
+  const blocked = { q: h.q + 1, r: h.r };
+  assert.ok(!explorableZones(s, 'a').some((z) => hexEquals(z, blocked)));
+  assert.match(refused(s, 'a', { type: 'explore', q: blocked.q, r: blocked.r }), /wormhole/);
+});
+
+test('every explorable zone can take every tile, so exploring never forces a discard', () => {
+  let s = twoPlayerGame(3);
+  // Grow a little so there are sectors with gaps in their wormholes.
+  for (let i = 0; i < 6 && canAct(s, 'a'); i++) {
+    s = exploreAndPlace(s, 'a', true);
+    if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass' });
+  }
+  for (const zone of explorableZones(s, 'a')) {
+    for (const id of [...RING_TILE_IDS[1], ...RING_TILE_IDS[2], ...RING_TILE_IDS[3]]) {
+      assert.ok(validRotations(s, 'a', zone, id).length > 0, `tile ${id} at ${zone.q},${zone.r}`);
+    }
+  }
+});
+
 test('placement must connect a wormhole to one of your sectors', () => {
   let s = twoPlayerGame();
   const zone = explorableZones(s, 'a')[0]!;

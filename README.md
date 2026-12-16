@@ -7,7 +7,7 @@ So far: players join from a link and play 8 rounds of exploring and expanding, w
 ## How a round plays
 
 - **Actions, one per turn.** Each action takes an influence disc off your track, and every disc off the track raises your upkeep. When you can't (or don't want to) act any more, pass. The first to pass starts the next round.
-  - **Explore:** pick an empty zone next to one of your sectors and draw a sector from that ring's stack (I inner, II middle, III outer). Turn it so a wormhole meets a wormhole of yours, then place it (and take control with another disc) or discard it.
+  - **Explore:** pick an empty zone that a wormhole of one of your sectors points to, and draw a sector from that ring's stack (I inner, II middle, III outer). Turn it so a wormhole meets a wormhole of yours, then place it (and take control with another disc) or discard it.
   - **Influence:** up to 2 times, put a disc on an uncontrolled sector connected to yours by a wormhole, or take a disc back from one of your sectors. Also readies up to 2 colony ships.
 - **Any time in the action phase, not just on your turn:** use colony ships to move population cubes onto planets in your sectors (more cubes off a track = more production), and trade any resource 3:1.
 - **Upkeep, once everyone has passed:** upkeep is paid from money production plus storage. Anyone who can't pay chooses how to cover it: trade science or materials 3:1 into money, and/or give up sectors of their choice (click them on the map). All short players do this at the same time, and the round waits until nobody is short; players who can pay don't have to do anything. Short players are pinged on Discord, email or push. Then science and materials come in, discs on actions come back and colony ships are readied.

@@ -1,4 +1,4 @@
-import { HEX_DIRECTIONS, hexDistance, hexEquals, hexNeighbors, type Hex } from './hex.js';
+import { HEX_DIRECTIONS, hexDistance, hexEquals, type Hex } from './hex.js';
 import { rotatedWormholes } from './tiles.js';
 import { MAP_RADIUS, type GameState, type Ring, type Sector } from './types.js';
 
@@ -30,17 +30,24 @@ export function controlledBy(board: Board, playerId: string): Sector[] {
   return board.sectors.filter((s) => s.owner === playerId);
 }
 
-/** Empty zones next to a sector you control (ships will count too, from step 4). */
+/**
+ * Empty zones you can explore: next to a sector you control whose wormhole faces the zone.
+ * A new tile can be turned to match, but your sector can't, so a zone with no wormhole
+ * of yours facing it could never be connected: exploring it would always end in a discard.
+ * (Ships will count too from step 4, and a Wormhole Generator tech could relax this.)
+ */
 export function explorableZones(board: Board, playerId: string): Hex[] {
   const seen = new Set<string>();
   const out: Hex[] = [];
   for (const s of controlledBy(board, playerId)) {
-    for (const n of hexNeighbors(s)) {
+    HEX_DIRECTIONS.forEach((dir, d) => {
+      if (!s.wormholes[d]) return;
+      const n = { q: s.q + dir.q, r: s.r + dir.r };
       const key = `${n.q},${n.r}`;
-      if (seen.has(key) || hexDistance(n, ORIGIN) > MAP_RADIUS || sectorAt(board, n)) continue;
+      if (seen.has(key) || hexDistance(n, ORIGIN) > MAP_RADIUS || sectorAt(board, n)) return;
       seen.add(key);
       out.push(n);
-    }
+    });
   }
   return out;
 }
