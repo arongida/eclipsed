@@ -90,10 +90,16 @@ export function upgradeState(saved: unknown): GameState | null {
   if (s?.schemaVersion === 3) {
     // v4 added ships, research and combat.
     const g = s as unknown as GameState;
-    Object.assign(g, { schemaVersion: 4, ships: [], nextShipId: 1, techMarket: [], techBag: [], reputationBag: [], battles: [] });
+    Object.assign(g, { schemaVersion: 4 as unknown as 5, ships: [], nextShipId: 1, techMarket: [], techBag: [], reputationBag: [], battles: [] });
     for (const p of g.players) Object.assign(p, { techs: [], blueprints: structuredClone(STARTING_BLUEPRINTS), reputation: [] });
     for (const sec of g.sectors) sec.guarded = false;
     if (g.status !== 'lobby') setUpWarfare(g, false);
+  }
+  if (s?.schemaVersion === 4) {
+    // v5 added reactions.
+    const g = s as unknown as GameState;
+    g.schemaVersion = 5;
+    for (const p of g.players) p.reactions = true;
     return g;
   }
   return null;
@@ -130,6 +136,24 @@ export function scores(state: Pick<GameState, 'players' | 'sectors'>): Record<st
 export function canAct(state: Pick<GameState, 'players' | 'activeSeat' | 'status' | 'phase' | 'pending'>, playerId: string): boolean {
   const p = activePlayer(state);
   return !!p && p.id === playerId && !p.passed && !state.pending;
+}
+
+/** True when it is this player's reaction turn: they have passed, but may still Upgrade, Build or Move once. */
+export function canReact(state: Pick<GameState, 'players' | 'activeSeat' | 'status' | 'phase' | 'pending'>, playerId: string): boolean {
+  const p = activePlayer(state);
+  return !!p && p.id === playerId && p.passed && !state.pending;
+}
+
+/** Points by source, for the end of the game. Others' reputation counts as 0 in a view until the end. */
+export function scoreBreakdown(state: Pick<GameState, 'players' | 'sectors'>): Record<string, { sectors: number; reputation: number; techs: number; total: number }> {
+  const out: Record<string, { sectors: number; reputation: number; techs: number; total: number }> = {};
+  for (const p of state.players) {
+    const sectors = state.sectors.filter((x) => x.owner === p.id).reduce((a, x) => a + x.vp, 0);
+    const reputation = (p.reputation ?? []).reduce((a, b) => a + b, 0);
+    const techs = techVp(p.techs ?? []);
+    out[p.id] = { sectors, reputation, techs, total: sectors + reputation + techs };
+  }
+  return out;
 }
 
 /**
@@ -174,7 +198,9 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
     case 'move':
       return moveShips(s, playerId, move.moves);
     case 'pass':
-      return pass(s, playerId);
+      return pass(s, playerId, move.reactions !== false);
+    case 'skipReaction':
+      return skipReaction(s, playerId, move.rest === true);
     default:
       return 'Unknown move.';
   }
@@ -194,6 +220,7 @@ function join(s: GameState, playerId: string, rawName: string): string | null {
     color: PLAYER_COLORS[seat] ?? 'red',
     seat,
     passed: false,
+    reactions: true,
     storage: { ...STARTING_STORAGE },
     populationOnTrack: { money: POPULATION_PER_TRACK, science: POPULATION_PER_TRACK, materials: POPULATION_PER_TRACK },
     discsOnTrack: INFLUENCE_DISCS,
@@ -293,7 +320,7 @@ function findPlayer(s: GameState, playerId: string): Player | undefined {
 }
 
 /** Checks that `playerId` may start an action now. */
-function requireAction(s: GameState, playerId: string): Player | string {
+function requireAction(s: GameState, playerId: string, allowReaction = false): Player | string {
   if (s.status !== 'playing') return 'The game is not running.';
   const me = findPlayer(s, playerId);
   if (!me) return 'You are not in this game.';
@@ -302,8 +329,13 @@ function requireAction(s: GameState, playerId: string): Player | string {
     return s.pending.playerId === playerId ? 'Place or discard your explored sector first.' : 'It is not your turn.';
   }
   if (me.seat !== s.activeSeat) return 'It is not your turn.';
-  if (me.passed) return 'You have passed this round.';
+  if (me.passed && !allowReaction) return 'You have passed: only Upgrade, Build or Move (one each) are allowed as reactions.';
   return me;
+}
+
+/** Actions get several activations; a reaction after passing gets one. */
+function activations(me: Player, normal: number): number {
+  return me.passed ? 1 : normal;
 }
 
 /** Every action costs a disc from the influence track, which raises upkeep. */
@@ -529,10 +561,11 @@ export const MOVE_ACTIVATIONS = 3;
 
 /** Put up to 2 parts on your blueprints; taking parts off is free. */
 function upgrade(s: GameState, playerId: string, changes: { ship: ShipType; slot: number; part: string | null }[]): string | null {
-  const me = requireAction(s, playerId);
+  const me = requireAction(s, playerId, true);
   if (typeof me === 'string') return me;
+  const limit = activations(me, UPGRADE_ACTIVATIONS);
   if (!Array.isArray(changes) || changes.length === 0) return 'Choose at least one change.';
-  if (changes.filter((c) => c.part !== null).length > UPGRADE_ACTIVATIONS) return `Upgrade places at most ${UPGRADE_ACTIVATIONS} parts.`;
+  if (changes.filter((c) => c.part !== null).length > limit) return `${me.passed ? 'A reaction' : 'Upgrade'} places at most ${limit} part${limit === 1 ? '' : 's'}.`;
   const next: Blueprints = structuredClone(me.blueprints);
   for (const c of changes) {
     if (!SHIP_TYPES.includes(c.ship)) return 'Unknown ship type.';
@@ -548,7 +581,7 @@ function upgrade(s: GameState, playerId: string, changes: { ship: ShipType; slot
   if (err) return err;
   me.blueprints = next;
   const placed = changes.filter((c) => c.part !== null).length;
-  s.log.push({ round: s.round, text: `${me.name} upgraded their ship designs (${placed} new part${placed === 1 ? '' : 's'}).` });
+  s.log.push({ round: s.round, text: `${me.name} ${me.passed ? 'reacted: ' : ''}upgraded their ship designs (${placed} new part${placed === 1 ? '' : 's'}).` });
   advanceTurn(s);
   return null;
 }
@@ -559,10 +592,11 @@ export function buildCost(p: Pick<Player, 'techs'>, type: ShipType): number {
 
 /** Build up to 2 ships in sectors you control, paying materials. */
 function build(s: GameState, playerId: string, builds: { ship: ShipType; q: number; r: number }[]): string | null {
-  const me = requireAction(s, playerId);
+  const me = requireAction(s, playerId, true);
   if (typeof me === 'string') return me;
+  const limit = activations(me, BUILD_ACTIVATIONS);
   if (!Array.isArray(builds) || builds.length === 0) return 'Choose what to build.';
-  if (builds.length > BUILD_ACTIVATIONS) return `Build makes at most ${BUILD_ACTIVATIONS} ships.`;
+  if (builds.length > limit) return `${me.passed ? 'A reaction' : 'Build'} makes at most ${limit} ship${limit === 1 ? '' : 's'}.`;
   let cost = 0;
   for (const b of builds) {
     if (!SHIP_TYPES.includes(b.ship)) return 'Unknown ship type.';
@@ -578,7 +612,7 @@ function build(s: GameState, playerId: string, builds: { ship: ShipType; q: numb
   if (err) return err;
   me.storage.materials -= cost;
   for (const b of builds) addShip(s, playerId, b.ship, b);
-  s.log.push({ round: s.round, text: `${me.name} built ${builds.map((b) => `a ${SHIP_CLASSES[b.ship].name}`).join(' and ')}.` });
+  s.log.push({ round: s.round, text: `${me.name} ${me.passed ? 'reacted: ' : ''}built ${builds.map((b) => `${/^[AEIOU]/.test(SHIP_CLASSES[b.ship].name) ? 'an' : 'a'} ${SHIP_CLASSES[b.ship].name}`).join(' and ')}.` });
   advanceTurn(s);
   return null;
 }
@@ -588,10 +622,11 @@ function build(s: GameState, playerId: string, builds: { ship: ShipType; q: numb
  * wormholes. Hostile ships pin yours (one each), and entering their sector ends the move.
  */
 function moveShips(s: GameState, playerId: string, moves: { shipId: string; path: Hex[] }[]): string | null {
-  const me = requireAction(s, playerId);
+  const me = requireAction(s, playerId, true);
   if (typeof me === 'string') return me;
+  const limit = activations(me, MOVE_ACTIVATIONS);
   if (!Array.isArray(moves) || moves.length === 0) return 'Choose a ship to move.';
-  if (moves.length > MOVE_ACTIVATIONS) return `Move makes at most ${MOVE_ACTIVATIONS} moves.`;
+  if (moves.length > limit) return `${me.passed ? 'A reaction' : 'Move'} makes at most ${limit} move${limit === 1 ? '' : 's'}.`;
   const work = structuredClone(s.ships);
   const board = { sectors: s.sectors, ships: work };
   for (const m of moves) {
@@ -615,35 +650,67 @@ function moveShips(s: GameState, playerId: string, moves: { shipId: string; path
   const err = spendActionDisc(me);
   if (err) return err;
   s.ships = work;
-  s.log.push({ round: s.round, text: `${me.name} moved ${moves.length === 1 ? 'a ship' : `${moves.length} ships`}.` });
+  s.log.push({ round: s.round, text: `${me.name} ${me.passed ? 'reacted: ' : ''}moved ${moves.length === 1 ? 'a ship' : `${moves.length} ships`}.` });
   advanceTurn(s);
   return null;
 }
 
-function pass(s: GameState, playerId: string): string | null {
+/** The first player to pass this round gets this much money and starts the next round. */
+export const FIRST_PASS_BONUS = 2;
+
+function pass(s: GameState, playerId: string, reactions: boolean): string | null {
   const me = requireAction(s, playerId);
   if (typeof me === 'string') return me;
   me.passed = true;
-  if (s.firstPasserSeat === null) s.firstPasserSeat = me.seat;
-  s.log.push({ round: s.round, text: `${me.name} passed.` });
+  me.reactions = reactions;
+  let text = `${me.name} passed`;
+  if (s.firstPasserSeat === null) {
+    s.firstPasserSeat = me.seat;
+    me.storage.money += FIRST_PASS_BONUS;
+    text += ` first (+${FIRST_PASS_BONUS} money, starts next round)`;
+  }
+  s.log.push({ round: s.round, text: `${text}.` });
+  advanceTurn(s);
+  return null;
+}
+
+function skipReaction(s: GameState, playerId: string, rest: boolean): string | null {
+  const me = requireAction(s, playerId, true);
+  if (typeof me === 'string') return me;
+  if (!me.passed) return 'Pass first; reactions come after passing.';
+  if (rest) {
+    me.reactions = false;
+    s.log.push({ round: s.round, text: `${me.name} is done reacting this round.` });
+  }
   advanceTurn(s);
   return null;
 }
 
 // ---- Round flow --------------------------------------------------------------------
 
-/** Hand the turn to the next player who has not passed, or end the round. */
+/** A passed player gets reaction turns while they want them and have a disc to spend. */
+function wantsReaction(p: Player): boolean {
+  return p.passed && p.reactions && p.discsOnTrack > 0;
+}
+
+/**
+ * Hand the turn on. Once everyone has passed the action phase ends at once; until then
+ * the turn goes round to players still acting, and to passed players who may react.
+ */
 function advanceTurn(s: GameState): void {
+  if (s.players.every((p) => p.passed)) {
+    endRound(s);
+    return;
+  }
   const count = s.players.length;
   for (let step = 1; step <= count; step++) {
     const seat = (s.activeSeat + step) % count;
     const p = s.players.find((x) => x.seat === seat);
-    if (p && !p.passed) {
+    if (p && (!p.passed || wantsReaction(p))) {
       s.activeSeat = seat;
       return;
     }
   }
-  endRound(s);
 }
 
 /** Can't pay upkeep, but could still trade or give something up. */
@@ -690,6 +757,7 @@ function finishRound(s: GameState): void {
     p.discsOnActions = 0;
     p.colonyShips = COLONY_SHIPS;
     p.passed = false;
+    p.reactions = true;
   }
   s.phase = 'actions';
   s.upkeepPending = [];
@@ -706,13 +774,18 @@ function finishRound(s: GameState): void {
   s.log.push({ round: s.round, text: `Round ${s.round} begins.` });
 }
 
+/** Most VP wins; a tie goes to the most resources left (money + science + materials). */
 function finish(s: GameState): void {
   s.status = 'finished';
   const sc = scores(s);
   const best = Math.max(...Object.values(sc));
-  s.winnerIds = s.players.filter((p) => sc[p.id] === best).map((p) => p.id);
+  const tied = s.players.filter((p) => sc[p.id] === best);
+  const wealth = (p: Player) => p.storage.money + p.storage.science + p.storage.materials;
+  const richest = Math.max(...tied.map(wealth));
+  s.winnerIds = tied.filter((p) => wealth(p) === richest).map((p) => p.id);
   const names = s.players.filter((p) => s.winnerIds.includes(p.id)).map((p) => p.name);
-  s.log.push({ round: s.round, text: `Game over. Winner: ${names.join(' and ')} with ${best} VP.` });
+  const tieNote = tied.length > 1 ? ` (tie on VP, broken by resources left)` : '';
+  s.log.push({ round: s.round, text: `Game over. Winner: ${names.join(' and ')} with ${best} VP${tieNote}.` });
 }
 
 // ---- Small helpers -----------------------------------------------------------------

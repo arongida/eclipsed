@@ -158,9 +158,10 @@ export class UpgradeDialog extends Dialog {
       );
     }
     const placed = this.changes().filter((c) => c.part !== null).length;
-    $('#upgrade-count', this.root).textContent = `${placed}/2 new parts placed`;
+    const limit = me.passed ? 1 : 2;
+    $('#upgrade-count', this.root).textContent = `${placed}/${limit} new part${limit === 1 ? '' : 's'} placed${me.passed ? ' (reaction)' : ''}`;
     const valid = SHIP_TYPES.every((t) => !blueprintProblem(t, this.draft![t], me.techs));
-    ($('#upgrade-confirm', this.root) as HTMLButtonElement).disabled = placed > 2 || !valid || this.changes().length === 0;
+    ($('#upgrade-confirm', this.root) as HTMLButtonElement).disabled = placed > limit || !valid || this.changes().length === 0;
   }
 
   private confirm() {

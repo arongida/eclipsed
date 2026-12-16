@@ -1,7 +1,7 @@
 import type { Blueprints, NpcKind, ShipType } from './ships.js';
 
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -34,6 +34,8 @@ export interface Player {
   color: PlayerColor;
   seat: number;
   passed: boolean;
+  /** After passing: still take reaction turns (Upgrade, Build or Move with one activation). */
+  reactions: boolean;
   storage: Resources;
   /** Population cubes still on each track. Cubes on planets raise production. */
   populationOnTrack: Resources;
@@ -141,7 +143,7 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 4;
+  schemaVersion: 5;
   id: string;
   /** Number of moves applied. Used for optimistic saving. */
   version: number;
@@ -209,6 +211,8 @@ export type Move =
   | { type: 'upgrade'; changes: { ship: ShipType; slot: number; part: string | null }[] }
   | { type: 'build'; builds: { ship: ShipType; q: number; r: number }[] }
   | { type: 'move'; moves: { shipId: string; path: { q: number; r: number }[] }[] }
-  | { type: 'pass' };
+  | { type: 'pass'; reactions?: boolean }
+  /** A passed player's reaction turn: do nothing now (and, with `rest`, for the rest of the round). */
+  | { type: 'skipReaction'; rest?: boolean };
 
 export type MoveResult = { ok: true; state: GameState } | { ok: false; error: string };

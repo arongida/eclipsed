@@ -144,9 +144,12 @@ export function parseMove(payload: unknown): Move | null {
   const m = payload as Record<string, unknown>;
   switch (m.type) {
     case 'start':
-    case 'pass':
     case 'discardSector':
       return { type: m.type };
+    case 'pass':
+      return { type: 'pass', reactions: m.reactions !== false };
+    case 'skipReaction':
+      return { type: 'skipReaction', rest: m.rest === true };
     case 'abandonSector': {
       const h = hexOf(m);
       return h ? { type: 'abandonSector', ...h } : null;

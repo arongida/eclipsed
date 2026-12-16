@@ -82,8 +82,8 @@ test('explore draws from the ring stack, then waits for placement', () => {
     assert.equal(s.activeSeat, 0, 'turn waits for the placement');
     assert.ok(s.pending.rotations.length > 0);
     // Nothing else may happen until the tile is placed or discarded.
-    assert.match(refused(s, 'a', { type: 'pass' }), /Place or discard/);
-    assert.match(refused(s, 'b', { type: 'pass' }), /not your turn/);
+    assert.match(refused(s, 'a', { type: 'pass', reactions: false }), /Place or discard/);
+    assert.match(refused(s, 'b', { type: 'pass', reactions: false }), /not your turn/);
     assert.equal(s.stacks[s.pending.ring].length, before[s.pending.ring].length - 1);
   }
 });
@@ -103,7 +103,7 @@ test('every explorable zone can take every tile, so exploring never forces a dis
   // Grow a little so there are sectors with gaps in their wormholes.
   for (let i = 0; i < 6 && canAct(s, 'a'); i++) {
     s = exploreAndPlace(s, 'a', true);
-    if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass' });
+    if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass', reactions: false });
   }
   for (const zone of explorableZones(s, 'a')) {
     for (const id of [...RING_TILE_IDS[1], ...RING_TILE_IDS[2], ...RING_TILE_IDS[3]]) {
@@ -156,7 +156,7 @@ test('validRotations finds exactly the connecting orientations', () => {
 test('influence takes connected sectors and readies colony ships', () => {
   let s = twoPlayerGame();
   s = exploreAndPlace(s, 'a', false);
-  s = must(s, 'b', { type: 'pass' });
+  s = must(s, 'b', { type: 'pass', reactions: false });
   const target = influenceTargets(s, 'a')[0];
   assert.ok(target, 'the sector just placed is connected and uncontrolled');
   const a0 = player(s, 'a');
@@ -185,7 +185,7 @@ test('colonizing moves a cube, spends a colony ship and raises production', () =
   // Find any sector of ours with a free basic planet.
   for (let i = 0; i < 6 && !s.sectors.some((x) => x.owner === 'a' && x.kind === 'sector' && x.planets.some((p) => !p.advanced && !p.cube)); i++) {
     s = exploreAndPlace(s, 'a', true);
-    s = canAct(s, 'b') ? must(s, 'b', { type: 'pass' }) : s;
+    s = canAct(s, 'b') ? must(s, 'b', { type: 'pass', reactions: false }) : s;
   }
   const sec = s.sectors.find((x) => x.owner === 'a' && x.kind === 'sector' && x.planets.some((p) => !p.advanced && !p.cube));
   assert.ok(sec, 'found a planet to settle');
@@ -219,8 +219,8 @@ test('upkeep charges for every disc out; science and materials come in', () => {
   const a = player(s, 'a');
   const expected = incomePreview(a);
   const storage = { ...a.storage };
-  s = must(s, 'b', { type: 'pass' });
-  s = must(s, 'a', { type: 'pass' });
+  s = must(s, 'b', { type: 'pass', reactions: false });
+  s = must(s, 'a', { type: 'pass', reactions: false });
   const a2 = player(s, 'a');
   assert.equal(s.round, 2);
   assert.equal(a2.storage.money, Math.max(0, storage.money + expected.money));
@@ -234,12 +234,12 @@ function brokeAtUpkeep(): GameState {
   let s = twoPlayerGame();
   for (let i = 0; i < 4; i++) {
     if (canAct(s, 'a') && player(s, 'a').discsOnTrack >= 2) s = exploreAndPlace(s, 'a', true);
-    if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass' });
+    if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass', reactions: false });
   }
   const a = player(s, 'a');
   a.storage = { money: 0, science: 6, materials: 0 };
-  if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass' });
-  return must(s, 'a', { type: 'pass' });
+  if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass', reactions: false });
+  return must(s, 'a', { type: 'pass', reactions: false });
 }
 
 test('upkeep waits only for players who are short, and they choose how to pay', () => {
@@ -251,7 +251,7 @@ test('upkeep waits only for players who are short, and they choose how to pay', 
   assert.equal(s.round, 1, 'the round has not ended yet');
 
   // Nobody takes actions during upkeep, and Bence (who can pay) cannot give anything up.
-  assert.match(refused(s, 'b', { type: 'pass' }), /upkeep/);
+  assert.match(refused(s, 'b', { type: 'pass', reactions: false }), /upkeep/);
   const bHome = home(s, 'b');
   assert.match(refused(s, 'b', { type: 'abandonSector', q: bHome.q, r: bHome.r }), /can pay/);
 
@@ -288,12 +288,12 @@ test('you cannot give up more than you need to', () => {
 
 test('several short players resolve at the same time, in any order', () => {
   let s = twoPlayerGame();
-  s = must(s, 'a', { type: 'pass' });
+  s = must(s, 'a', { type: 'pass', reactions: false });
   for (const p of s.players) {
     p.storage = { money: 0, science: 3, materials: 3 };
     p.discsOnTrack = 2; // pretend lots of discs are out, so upkeep is high
   }
-  s = must(s, 'b', { type: 'pass' });
+  s = must(s, 'b', { type: 'pass', reactions: false });
   assert.equal(s.phase, 'upkeep');
   assert.deepEqual([...s.upkeepPending].sort(), ['a', 'b']);
   // Bence resolves first even though Áron sits first.
@@ -314,21 +314,21 @@ test('several short players resolve at the same time, in any order', () => {
 
 test('nobody short: the round ends straight away', () => {
   let s = twoPlayerGame();
-  s = must(s, 'a', { type: 'pass' });
-  s = must(s, 'b', { type: 'pass' });
+  s = must(s, 'a', { type: 'pass', reactions: false });
+  s = must(s, 'b', { type: 'pass', reactions: false });
   assert.equal(s.phase, 'actions');
   assert.equal(s.round, 2);
 });
 
 test('a player with nothing left to trade or give up does not block the round', () => {
   let s = twoPlayerGame();
-  s = must(s, 'a', { type: 'pass' });
+  s = must(s, 'a', { type: 'pass', reactions: false });
   const b = player(s, 'b');
   b.storage = { money: 0, science: 0, materials: 0 };
   b.discsOnTrack = 0;
   for (const x of s.sectors) if (x.owner === 'b') x.owner = null;
   assert.equal(isShortOnUpkeep(s, b), false);
-  s = must(s, 'b', { type: 'pass' });
+  s = must(s, 'b', { type: 'pass', reactions: false });
   assert.equal(s.round, 2);
   assert.equal(player(s, 'b').storage.money, 0);
 });
@@ -367,7 +367,7 @@ test('a whole game ends after the last round with a winner', () => {
     const upkeepAfter = UPKEEP[INFLUENCE_DISCS - me.discsOnTrack + 2] ?? 99;
     const canExplore = zones.length > 0 && me.storage.money + production(me, 'money') >= upkeepAfter;
     const r = canExplore ? applyMove(s, me.id, { type: 'explore', q: zones[0]!.q, r: zones[0]!.r }) : null;
-    s = r && r.ok ? r.state : must(s, me.id, { type: 'pass' });
+    s = r && r.ok ? r.state : must(s, me.id, { type: 'pass', reactions: false });
   }
   assert.equal(s.status, 'finished');
   assert.equal(s.round, ROUNDS);

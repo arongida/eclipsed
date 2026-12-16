@@ -12,6 +12,7 @@ import {
   blueprintStats,
   buildCost,
   canAct,
+  canReact,
   explorableZones,
   findPath,
   hexCorners,
@@ -24,6 +25,7 @@ import {
   ringOf,
   roman,
   rotatedWormholes,
+  scoreBreakdown,
   scores,
   shipsAt,
   techVp,
@@ -110,7 +112,7 @@ export class GameScene extends Phaser.Scene {
       this.view = v;
       const me = this.me();
       // Leave a mode once it no longer applies (e.g. the turn moved on).
-      if (this.mode.kind !== 'trade' && (!me || !canAct(v, me.id))) this.mode = { kind: 'idle' };
+      if (this.mode.kind !== 'trade' && (!me || !(canAct(v, me.id) || canReact(v, me.id)))) this.mode = { kind: 'idle' };
       const battleKey = JSON.stringify(v.battles.map((b) => [b.round, b.q, b.r, b.events.length]));
       if (battleKey !== this.seenBattles) {
         this.seenBattles = battleKey;
@@ -201,6 +203,9 @@ export class GameScene extends Phaser.Scene {
 
     const me = this.me();
     const acting = !!me && canAct(v, me.id);
+    // Build and Move also work as reactions after passing.
+    const shipping = !!me && (acting || canReact(v, me.id));
+    const limit = me?.passed ? 1 : 0;
     const ships = this.plannedShips(v);
     const board = { sectors: v.sectors, ships };
 
@@ -224,15 +229,15 @@ export class GameScene extends Phaser.Scene {
         this.drawSector(v, sector, { highlight: 'target', onClick: () => this.confirmGiveUp(me!, sector) });
         continue;
       }
-      if (acting && mode.kind === 'build') {
-        const ok = sector.owner === me!.id && mode.builds.length < 2;
+      if (shipping && mode.kind === 'build') {
+        const ok = sector.owner === me!.id && mode.builds.length < (limit || 2);
         this.drawSector(v, sector, {
           highlight: ok ? 'target' : mode.builds.some((b) => sameHex(b, sector)) ? 'chosen' : null,
           onClick: ok ? () => this.setMode({ ...mode, builds: [...mode.builds, { ship: mode.ship, q: sector.q, r: sector.r }] }) : undefined,
         });
         continue;
       }
-      if (acting && mode.kind === 'move') {
+      if (shipping && mode.kind === 'move') {
         if (selectedShip) {
           const isDest = destinations.some((d) => sameHex(d, sector));
           this.drawSector(v, sector, {
@@ -245,7 +250,7 @@ export class GameScene extends Phaser.Scene {
               : () => this.setMode({ ...mode, selected: null }),
           });
         } else {
-          const movable = mode.moves.length < 3 && unpinnedCount(board, sector, me!.id) > 0;
+          const movable = mode.moves.length < (limit || 3) && unpinnedCount(board, sector, me!.id) > 0;
           this.drawSector(v, sector, { highlight: movable ? 'target' : null, onClick: movable ? () => this.pickShip(v, board, sector) : undefined });
         }
         continue;
@@ -569,7 +574,7 @@ export class GameScene extends Phaser.Scene {
       const status =
         v.status === 'lobby' ? (p.id === v.hostId ? 'host' : '')
         : v.phase === 'upkeep' ? (v.upkeepPending.includes(p.id) ? 'short on upkeep' : 'ready')
-        : p.passed ? 'passed' : active ? 'playing' : '';
+        : p.passed ? (active ? 'reacting' : p.reactions ? 'passed' : 'passed, no reactions') : active ? 'playing' : '';
       const hiddenRep = p.id !== v.you && v.status !== 'finished' && p.reputation.length > 0 ? ` +${p.reputation.length}?` : '';
       this.panel.add(this.add.text(x + 18, y, `${p.name}${p.id === v.you ? ' (you)' : ''}`, { fontFamily: FONT, fontSize: '14px', color: INK, fontStyle: active ? 'bold' : 'normal' }));
       this.panel.add(
@@ -600,7 +605,7 @@ export class GameScene extends Phaser.Scene {
       if (!me) text('The lobby is full or closed; you are watching.', 13, MUTED);
     }
 
-    if (me && v.status !== 'lobby') y = this.drawPlayerBoard(me, x, y, w);
+    if (me && v.status !== 'lobby') y = this.drawPlayerBoard(me, x, y, w, v.status === 'playing');
 
     if (v.status === 'playing' && me && v.phase === 'upkeep') {
       if (v.upkeepPending.includes(me.id)) {
@@ -634,11 +639,12 @@ export class GameScene extends Phaser.Scene {
         ]);
       } else if (v.pending) {
         text(`${v.players.find((p) => p.id === v.pending!.playerId)?.name ?? 'Someone'} is placing a sector.`, 13, MUTED);
-      } else if (canAct(v, me.id)) {
+      } else if (canAct(v, me.id) || canReact(v, me.id)) {
         this.drawActions(v, me, text, buttonRow);
       } else {
         const active = v.players.find((p) => p.seat === v.activeSeat);
-        text(me.passed ? 'You have passed this round.' : `Waiting for ${active?.name ?? 'the next player'}.`, 13, MUTED);
+        const waiting = `Waiting for ${active?.name ?? 'the next player'}.`;
+        text(me.passed ? `You have passed${me.reactions ? '; you get a reaction turn when it comes round' : ' and skip reactions this round'}. ${waiting}` : waiting, 13, MUTED);
       }
       if (this.mode.kind === 'trade') {
         for (const to of RESOURCES) {
@@ -654,6 +660,12 @@ export class GameScene extends Phaser.Scene {
     } else if (v.status === 'finished') {
       const names = v.players.filter((p) => v.winnerIds.includes(p.id)).map((p) => p.name);
       text(`Winner: ${names.join(' and ')}`, 17, ACCENT, true);
+      const breakdown = scoreBreakdown(v);
+      const rows = [...v.players].sort((a, b) => (breakdown[b.id]?.total ?? 0) - (breakdown[a.id]?.total ?? 0));
+      text(['Final scores (sectors + reputation + techs):', ...rows.map((p) => {
+        const b = breakdown[p.id]!;
+        return `${p.name}: ${b.total} VP  (${b.sectors} + ${b.reputation} + ${b.techs})`;
+      })].join('\n'), 13, INK);
     }
 
     // Always-available tools.
@@ -674,7 +686,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** Storage, income, discs, colony ships, techs and reputation: the digital player board. Returns the new y. */
-  private drawPlayerBoard(me: Player, x: number, y: number, w: number): number {
+  private drawPlayerBoard(me: Player, x: number, y: number, w: number, forecast: boolean): number {
     const box = this.add.graphics();
     this.panel.add(box);
     const top = y;
@@ -684,7 +696,7 @@ export class GameScene extends Phaser.Scene {
       this.panel.add(this.add.graphics().fillStyle(RESOURCE_COLORS[r], 1).fillRect(x + 10, y + 3, 12, 12));
       this.panel.add(this.add.text(x + 30, y, `${me.storage[r]} ${r}`, { fontFamily: FONT, fontSize: '14px', color: INK }));
       const change = income[r];
-      const detail = r === 'money' ? `${change >= 0 ? '+' : ''}${change} next round (${production(me, r)} − ${upkeep(me)} upkeep)` : `+${change} next round`;
+      const detail = !forecast ? '' : r === 'money' ? `${change >= 0 ? '+' : ''}${change} next round (${production(me, r)} − ${upkeep(me)} upkeep)` : `+${change} next round`;
       const danger = r === 'money' && me.storage.money + change < 0;
       this.panel.add(this.add.text(x + w - 10, y + 1, detail, { fontFamily: FONT, fontSize: '12px', color: danger ? DANGER : MUTED }).setOrigin(1, 0));
       y += 21;
@@ -698,7 +710,7 @@ export class GameScene extends Phaser.Scene {
     const rep = me.reputation.reduce((a, b) => a + b, 0);
     line(`Techs: ${me.techs.length} (${techVp(me.techs)} VP) · Reputation: ${rep} VP${me.reputation.length ? ` (${me.reputation.join(', ')})` : ''}`);
     y += 4;
-    if (me.storage.money + income.money < 0) {
+    if (forecast && me.storage.money + income.money < 0) {
       const warn = this.add.text(x + 10, y, "You can't pay upkeep yet: before the next round you'll have to trade or give up sectors.", { fontFamily: FONT, fontSize: '12px', color: DANGER, wordWrap: { width: w - 20 } });
       this.panel.add(warn);
       y += warn.height + 6;
@@ -710,6 +722,9 @@ export class GameScene extends Phaser.Scene {
   private drawActions(v: PlayerView, me: Player, text: (t: string, size?: number, color?: string) => unknown, buttonRow: (b: ButtonSpec[]) => void) {
     const hasDisc = me.discsOnTrack > 0;
     const mode = this.mode;
+    const reacting = me.passed;
+    const buildLimit = reacting ? 1 : 2;
+    const moveLimit = reacting ? 1 : 3;
     const cancel: ButtonSpec = { label: 'Cancel', onClick: () => this.setMode({ kind: 'idle' }), kind: 'secondary' };
     if (mode.kind === 'explore') {
       text('Click a glowing zone to explore it.', 13, ACCENT);
@@ -724,7 +739,7 @@ export class GameScene extends Phaser.Scene {
     }
     if (mode.kind === 'build') {
       const cost = mode.builds.reduce((a, b) => a + buildCost(me, b.ship), 0);
-      text(`Build (${mode.builds.length}/2, ${cost} materials): pick a type, then click a sector you control.`, 13, ACCENT);
+      text(`${reacting ? 'Reaction: build' : 'Build'} (${mode.builds.length}/${buildLimit}, ${cost} materials): pick a type, then click a sector you control.`, 13, ACCENT);
       buttonRow(
         SHIP_TYPES.map((t) => {
           const have = v.ships.filter((s) => s.owner === me.id && s.type === t).length + mode.builds.filter((b) => b.ship === t).length;
@@ -742,7 +757,7 @@ export class GameScene extends Phaser.Scene {
       text(
         mode.selected
           ? 'Click where the ship should go (glowing sectors are in range). Entering a sector with enemies stops it there.'
-          : `Move (${mode.moves.length}/3): click a sector with a ship of yours that can leave.`,
+          : `${reacting ? 'Reaction: move' : 'Move'} (${mode.moves.length}/${moveLimit}): click a sector with a ship of yours that can leave.`,
         13,
         ACCENT,
       );
@@ -752,8 +767,21 @@ export class GameScene extends Phaser.Scene {
       ]);
       return;
     }
-    text(hasDisc ? 'Your turn. Each action uses an influence disc, which raises upkeep.' : 'Your turn. No discs left: you can only pass.', 13, ACCENT);
     const anyShips = v.ships.some((s) => s.owner === me.id);
+    if (reacting) {
+      text('Reaction turn: you have passed, but may Upgrade, Build or Move once (it uses a disc), or skip.', 13, ACCENT);
+      buttonRow([
+        { label: 'Upgrade', onClick: () => this.upgradeDialog.open(me), kind: hasDisc ? 'primary' : 'disabled' },
+        { label: 'Build', onClick: () => this.setMode({ kind: 'build', ship: 'interceptor', builds: [] }), kind: hasDisc ? 'primary' : 'disabled' },
+        { label: 'Move', onClick: () => this.setMode({ kind: 'move', moves: [], selected: null }), kind: hasDisc && anyShips ? 'primary' : 'disabled' },
+      ]);
+      buttonRow([
+        { label: 'Skip', onClick: () => this.send({ type: 'skipReaction' }), kind: 'secondary' },
+        { label: 'No more reactions', onClick: () => this.send({ type: 'skipReaction', rest: true }), kind: 'secondary' },
+      ]);
+      return;
+    }
+    text(hasDisc ? 'Your turn. Each action uses an influence disc, which raises upkeep.' : 'Your turn. No discs left: you can only pass.', 13, ACCENT);
     buttonRow([
       { label: 'Explore', onClick: () => this.setMode({ kind: 'explore' }), kind: hasDisc && explorableZones(v, me.id).length > 0 ? 'primary' : 'disabled' },
       { label: 'Influence', onClick: () => this.setMode({ kind: 'influence', steps: [] }), kind: hasDisc ? 'primary' : 'disabled' },
@@ -761,8 +789,13 @@ export class GameScene extends Phaser.Scene {
       { label: 'Upgrade', onClick: () => this.upgradeDialog.open(me), kind: hasDisc ? 'primary' : 'disabled' },
       { label: 'Build', onClick: () => this.setMode({ kind: 'build', ship: 'interceptor', builds: [] }), kind: hasDisc ? 'primary' : 'disabled' },
       { label: 'Move', onClick: () => this.setMode({ kind: 'move', moves: [], selected: null }), kind: hasDisc && anyShips ? 'primary' : 'disabled' },
-      { label: 'Pass', onClick: () => this.send({ type: 'pass' }), kind: 'secondary' },
     ]);
+    buttonRow([
+      { label: 'Pass', onClick: () => this.send({ type: 'pass' }), kind: 'secondary' },
+      { label: 'Pass, no reactions', onClick: () => this.send({ type: 'pass', reactions: false }), kind: 'secondary' },
+    ]);
+    const firstToPass = !v.players.some((p) => p.passed);
+    if (firstToPass) text('First to pass gets +2 money and starts next round. After passing you may still react (Upgrade, Build or Move once per turn).', 12, MUTED);
   }
 
   private place(takeControl: boolean) {

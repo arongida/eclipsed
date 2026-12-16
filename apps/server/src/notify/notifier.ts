@@ -81,12 +81,19 @@ export function createNotifier(opts: NotifierOptions): Notifier {
           if (webhook) {
             jobs.push(
               attempt(`Discord turn post for ${player.name}`, () =>
-                opts.discord!.post(webhook, `${mention}, it's your turn (round ${game.round} of 8).\n${url}`, contact?.discordUserId ? [contact.discordUserId] : []),
+                opts.discord!.post(
+                  webhook,
+                  `${mention}, ${player.passed ? 'you may react (Upgrade, Build or Move once) or skip' : "it's your turn"} (round ${game.round} of 8).\n${url}`,
+                  contact?.discordUserId ? [contact.discordUserId] : [],
+                ),
               ),
             );
           }
           if (!event.online.has(player.id)) {
-            jobs.push(sendPrivate(player, contact, 'Your turn in Eclipsed', `It's your turn in round ${game.round} of 8.`, url));
+            const body = player.passed
+              ? `You may react in round ${game.round} of 8: Upgrade, Build or Move once, or skip.`
+              : `It's your turn in round ${game.round} of 8.`;
+            jobs.push(sendPrivate(player, contact, 'Your turn in Eclipsed', body, url));
           }
           await Promise.all(jobs);
           return;

@@ -96,8 +96,8 @@ test('tech tracks score at the end', () => {
 test('the market refills each round, and the bag stays secret', () => {
   let s = game();
   const before = s.techMarket.length;
-  s = must(s, 'a', { type: 'pass' });
-  s = must(s, 'b', { type: 'pass' });
+  s = must(s, 'a', { type: 'pass', reactions: false });
+  s = must(s, 'b', { type: 'pass', reactions: false });
   assert.ok(s.techMarket.length > before);
   const v = viewFor(s, 'a') as unknown as Record<string, unknown>;
   assert.equal('techBag' in v, false);
@@ -180,8 +180,8 @@ test('enemy ships pin yours, and moving in ends the move', () => {
 
 /** Both pass, so the round ends: combat, then upkeep. */
 function endRound(s: GameState): GameState {
-  if (canAct(s, 'a')) s = must(s, 'a', { type: 'pass' });
-  if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass' });
+  if (canAct(s, 'a')) s = must(s, 'a', { type: 'pass', reactions: false });
+  if (canAct(s, 'b')) s = must(s, 'b', { type: 'pass', reactions: false });
   return s;
 }
 
@@ -266,7 +266,7 @@ test('games from step 3 are upgraded with ships and a market', () => {
   for (const k of ['ships', 'nextShipId', 'techMarket', 'techBag', 'reputationBag', 'battles']) delete old[k];
   for (const p of old.players as Record<string, unknown>[]) for (const k of ['techs', 'blueprints', 'reputation']) delete p[k];
   const up = upgradeState(old)!;
-  assert.equal(up.schemaVersion, 4);
+  assert.equal(up.schemaVersion, 5);
   assert.ok(up.techMarket.length > 0);
   assert.ok(up.ships.some((x) => x.owner === 'gcds'));
   assert.deepEqual(up.players[0]!.blueprints, STARTING_BLUEPRINTS);
@@ -327,7 +327,7 @@ test('bots play a whole game with ships and battles', () => {
       const z = explorableZones(s, me.id)[0];
       if (z) next = tryMove({ type: 'explore', q: z.q, r: z.r });
     }
-    s = next ?? must(s, me.id, { type: 'pass' });
+    s = next ?? must(s, me.id, { type: 'pass', reactions: false });
   }
   battles = s.log.filter((l) => l.text.startsWith('Battle:')).length;
   assert.equal(s.status, 'finished');
