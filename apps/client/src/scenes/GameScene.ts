@@ -1,6 +1,11 @@
 import Phaser from 'phaser';
 import {
   ADVANCED_PLANET_TECH,
+  COLONY_SHIPS,
+  INFLUENCE_DISCS,
+  POPULATION_PER_TRACK,
+  PRODUCTION,
+  UPKEEP,
   HEX_DIRECTIONS,
   MAP_RADIUS,
   NPC_STATS,
@@ -63,7 +68,6 @@ type ButtonKind = 'primary' | 'secondary' | 'disabled';
 type ButtonSpec = { label: string; onClick: () => void; kind?: ButtonKind };
 
 const sameHex = (a: Hex, b: Hex) => a.q === b.q && a.r === b.r;
-const SHIP_LETTER: Record<string, string> = { interceptor: 'I', cruiser: 'C', dreadnought: 'D', ancient: 'A', guardian: 'G', gcds: 'Ω' };
 
 /**
  * The game screen: the galaxy on the left, your player board and actions on the right.
@@ -73,7 +77,7 @@ export class GameScene extends Phaser.Scene {
   private view: PlayerView | null = null;
   private mode: Mode = { kind: 'idle' };
   private rotationIndex = 0;
-  private stars!: Phaser.GameObjects.Graphics;
+  private background!: Phaser.GameObjects.Image;
   private board!: Phaser.GameObjects.Container;
   private panel!: Phaser.GameObjects.Container;
   private popup!: Phaser.GameObjects.Container;
@@ -93,8 +97,18 @@ export class GameScene extends Phaser.Scene {
     super('game');
   }
 
+  preload() {
+    const art = ['background', 'planet-money', 'planet-science', 'planet-materials', 'planet-wild', 'planet-ring'];
+    for (const k of ['interceptor', 'cruiser', 'dreadnought', 'ancient', 'guardian', 'gcds']) art.push(`ship-${k}`, `ship-${k}-glow`);
+    for (const key of art) this.load.image(key, `/art/${key}.png`);
+  }
+
   create() {
-    this.stars = this.add.graphics();
+    // Pixel art stays crisp when scaled up; text and shapes keep smooth edges.
+    for (const key of this.textures.getTextureKeys()) {
+      if (key.startsWith('ship-') || key.startsWith('planet-') || key === 'background') this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
+    }
+    this.background = this.add.image(0, 0, 'background').setOrigin(0.5);
     this.board = this.add.container(0, 0);
     this.panel = this.add.container(0, 0);
     this.popup = this.add.container(0, 0).setDepth(5);
@@ -146,7 +160,7 @@ export class GameScene extends Phaser.Scene {
 
   private redraw() {
     const { width, height } = this.scale;
-    this.drawStars(width, height);
+    this.fitBackground(width, height);
     this.board.removeAll(true);
     this.panel.removeAll(true);
     this.popup.removeAll(true);
@@ -156,13 +170,10 @@ export class GameScene extends Phaser.Scene {
     this.drawPanel(this.view, boardWidth, height);
   }
 
-  private drawStars(width: number, height: number) {
-    const g = this.stars.clear();
-    const rnd = new Phaser.Math.RandomDataGenerator(['eclipsed']);
-    for (let i = 0; i < (width * height) / 2500; i++) {
-      g.fillStyle(0xffffff, rnd.realInRange(0.15, 0.7));
-      g.fillCircle(rnd.between(0, width), rnd.between(0, height), rnd.realInRange(0.4, 1.4));
-    }
+  /** Cover the screen with the nebula, scaled by whole pixels so it stays crisp. */
+  private fitBackground(width: number, height: number) {
+    const scale = Math.ceil(Math.max(width / this.background.width, height / this.background.height));
+    this.background.setScale(scale).setPosition(width / 2, height / 2);
   }
 
   private toScreen(h: Hex) {
@@ -197,9 +208,7 @@ export class GameScene extends Phaser.Scene {
       );
       return;
     }
-    const span = MAP_RADIUS * 2 + 1;
-    this.size = Math.min(width / (span * Math.sqrt(3) + 0.5), height / (span * 1.5 + 0.6), 70);
-    this.origin = { x: width / 2, y: height / 2 };
+    this.fitMap(v, width, height);
 
     const me = this.me();
     const acting = !!me && canAct(v, me.id);
@@ -325,6 +334,30 @@ export class GameScene extends Phaser.Scene {
     void v;
   }
 
+  /**
+   * Zoom to what matters: the sectors on the map plus one ring of empty space around
+   * them (where exploring happens), so hexes stay big early on and shrink as the galaxy grows.
+   */
+  private fitMap(v: PlayerView, width: number, height: number) {
+    const cells: Hex[] = [];
+    for (const s of v.sectors) {
+      cells.push(s);
+      for (const d of HEX_DIRECTIONS) {
+        const n = { q: s.q + d.q, r: s.r + d.r };
+        if (Math.max(Math.abs(n.q), Math.abs(n.r), Math.abs(n.q + n.r)) <= MAP_RADIUS) cells.push(n);
+      }
+    }
+    if (cells.length === 0) cells.push({ q: 0, r: 0 });
+    const unit = cells.map((c) => hexToPixel(c, 1));
+    const minX = Math.min(...unit.map((p) => p.x)) - Math.sqrt(3) / 2;
+    const maxX = Math.max(...unit.map((p) => p.x)) + Math.sqrt(3) / 2;
+    const minY = Math.min(...unit.map((p) => p.y)) - 1;
+    const maxY = Math.max(...unit.map((p) => p.y)) + 1;
+    const margin = 24;
+    this.size = Math.min((width - margin * 2) / (maxX - minX), (height - margin * 2) / (maxY - minY), 92);
+    this.origin = { x: width / 2 - ((minX + maxX) / 2) * this.size, y: height / 2 - ((minY + maxY) / 2) * this.size };
+  }
+
   private drawZone(z: Hex, onClick: () => void) {
     const { x, y } = this.toScreen(z);
     const size = this.size - 3;
@@ -357,7 +390,7 @@ export class GameScene extends Phaser.Scene {
     const owner = v.players.find((p) => p.id === s.owner);
     const g = this.add.graphics({ x, y });
 
-    g.fillStyle(s.kind === 'center' ? CENTER_FILL : SECTOR_FILL, 0.95).fillPoints(this.hexPolygon(size), true);
+    g.fillStyle(s.kind === 'center' ? CENTER_FILL : SECTOR_FILL, 0.86).fillPoints(this.hexPolygon(size), true);
     if (owner) g.fillStyle(PLAYER_COLORS[owner.color], 0.16).fillPoints(this.hexPolygon(size), true);
 
     // Wormholes: a half-disc on each edge that has one.
@@ -389,9 +422,6 @@ export class GameScene extends Phaser.Scene {
     }
 
     const fontSize = Math.max(9, Math.round(size * 0.2));
-    if (s.kind === 'center') {
-      this.board.add(this.add.text(x, y - size * 0.32, 'Galactic Center', { fontFamily: FONT, fontSize: `${fontSize - 2}px`, color: MUTED, align: 'center' }).setOrigin(0.5));
-    }
     this.board.add(this.add.text(x - size * 0.5, y - size * 0.42, `${s.vp}`, { fontFamily: FONT, fontSize: `${fontSize}px`, color: ACCENT, fontStyle: 'bold' }).setOrigin(0.5));
 
     this.drawPlanets(v, s, x, y, size, owner);
@@ -402,7 +432,22 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  /** Ships as small tokens along the bottom of the hex: one per owner and type, with a count. */
+  /** A pixel-art ship tinted in its owner's colour, with its engine glow on top. Returns its displayed width. */
+  private shipSprite(container: Phaser.GameObjects.Container, kind: string, owner: string, x: number, y: number, height: number, alpha = 1): number {
+    const key = `ship-${kind}`;
+    if (!this.textures.exists(key)) return 0;
+    const body = this.add.image(x, y, key).setAlpha(alpha);
+    const scale = height / body.height;
+    body.setScale(scale);
+    const player = this.view?.players.find((p) => p.id === owner);
+    if (player) body.setTint(PLAYER_COLORS[player.color]);
+    else if (!isNpc(owner)) body.setTint(NPC_COLOR);
+    const glow = this.add.image(x, y, `${key}-glow`).setScale(scale).setAlpha(alpha);
+    container.add([body, glow]);
+    return body.displayWidth;
+  }
+
+  /** Ships along the bottom of the hex: one sprite per owner and type, with a count. */
   private drawShips(v: PlayerView, at: Hex, ships: Ship[]) {
     const planned = ships.some((s) => s.id.startsWith('planned-'));
     if (ships.length === 0) return;
@@ -417,21 +462,22 @@ export class GameScene extends Phaser.Scene {
       groups.set(key, g);
     }
     const list = [...groups.values()];
-    const w = size * 0.42;
-    const h = size * 0.26;
-    const total = list.length * (w + 3) - 3;
+    const h = size * 0.42;
+    const step = h * 0.95;
+    const total = list.length * step;
     list.forEach((grp, i) => {
-      const gx = x - total / 2 + i * (w + 3);
-      const gy = y + size * 0.3;
-      const player = v.players.find((p) => p.id === grp.owner);
-      const color = player ? PLAYER_COLORS[player.color] : NPC_COLOR;
-      const g = this.add.graphics({ x: gx, y: gy });
-      g.fillStyle(isNpc(grp.owner) ? 0x2a2e3a : 0x05070d, planned ? 0.6 : 0.92).fillRoundedRect(0, 0, w, h, 3);
-      g.lineStyle(planned ? 2 : 1.5, color, 1).strokeRoundedRect(0, 0, w, h, 3);
-      this.board.add(g);
-      const label = `${SHIP_LETTER[grp.kind] ?? '?'}${grp.count > 1 ? grp.count : ''}`;
-      this.board.add(this.add.text(gx + w / 2, gy + h / 2, label, { fontFamily: FONT, fontSize: `${Math.max(9, Math.round(h * 0.7))}px`, color: '#ffffff', fontStyle: 'bold' }).setOrigin(0.5));
+      const gx = x - total / 2 + step / 2 + i * step;
+      const gy = y + size * 0.42;
+      this.shipSprite(this.board, grp.kind, grp.owner, gx, gy, grp.kind === 'gcds' ? h * 1.2 : h, planned ? 0.75 : 1);
+      if (grp.count > 1) {
+        this.board.add(
+          this.add
+            .text(gx + h * 0.36, gy + h * 0.22, `${grp.count}`, { fontFamily: FONT, fontSize: `${Math.max(10, Math.round(h * 0.4))}px`, color: '#ffffff', fontStyle: 'bold', stroke: '#05070d', strokeThickness: 3 })
+            .setOrigin(0.5),
+        );
+      }
     });
+    void v;
   }
 
   private drawPlanets(v: PlayerView, s: Sector, x: number, y: number, size: number, owner: Player | undefined) {
@@ -444,9 +490,15 @@ export class GameScene extends Phaser.Scene {
       const a = -Math.PI / 2 + Math.PI / n + (i * 2 * Math.PI) / n;
       const px = x + spread * Math.cos(a);
       const py = y - 0.05 * size + spread * Math.sin(a) * 0.75;
+      const sprite = this.add.image(px, py, `planet-${planet.type}`);
+      sprite.setScale((radius * 2.3) / sprite.height);
+      this.board.add(sprite);
+      if (planet.advanced) {
+        const ring = this.add.image(px, py, 'planet-ring');
+        ring.setScale((radius * 2.9) / ring.width);
+        this.board.add(ring);
+      }
       const g = this.add.graphics({ x: px, y: py });
-      g.fillStyle(RESOURCE_COLORS[planet.type], 0.95).fillCircle(0, 0, radius);
-      if (planet.advanced) g.lineStyle(2.5, 0x05070d, 1).strokeCircle(0, 0, radius * 0.55);
       if (planet.cube && owner) {
         const c = radius * 0.95;
         g.fillStyle(PLAYER_COLORS[owner.color], 1).fillRect(-c / 2, -c / 2, c, c);
@@ -685,38 +737,111 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  /** Storage, income, discs, colony ships, techs and reputation: the digital player board. Returns the new y. */
+  /**
+   * The digital player board, laid out like the physical one so costs are visible:
+   * - population tracks: cubes still on the track hide production values; the last uncovered
+   *   value is what that resource produces each round;
+   * - influence track: discs still on the track hide upkeep coins; the last uncovered coin is
+   *   this round's upkeep. Discs on sectors and on actions are shown separately.
+   * Returns the new y.
+   */
   private drawPlayerBoard(me: Player, x: number, y: number, w: number, forecast: boolean): number {
     const box = this.add.graphics();
     this.panel.add(box);
     const top = y;
+    const inner = x + 10;
+    const innerW = w - 20;
     y += 10;
     const income = incomePreview(me);
+    const small = (tx: number, ty: number, t: string, color = MUTED, size = 10, origin = 0.5) =>
+      this.panel.add(this.add.text(tx, ty, t, { fontFamily: FONT, fontSize: `${size}px`, color }).setOrigin(origin, 0));
+
+    // Population tracks.
+    const slots = POPULATION_PER_TRACK;
+    const slotW = innerW / (slots + 1);
     for (const r of RESOURCES) {
-      this.panel.add(this.add.graphics().fillStyle(RESOURCE_COLORS[r], 1).fillRect(x + 10, y + 3, 12, 12));
-      this.panel.add(this.add.text(x + 30, y, `${me.storage[r]} ${r}`, { fontFamily: FONT, fontSize: '14px', color: INK }));
+      const placed = POPULATION_PER_TRACK - me.populationOnTrack[r];
       const change = income[r];
+      this.panel.add(this.add.text(inner, y, `${me.storage[r]} ${r}`, { fontFamily: FONT, fontSize: '13px', color: RESOURCE_CSS[r], fontStyle: 'bold' }));
       const detail = !forecast ? '' : r === 'money' ? `${change >= 0 ? '+' : ''}${change} next round (${production(me, r)} − ${upkeep(me)} upkeep)` : `+${change} next round`;
       const danger = r === 'money' && me.storage.money + change < 0;
-      this.panel.add(this.add.text(x + w - 10, y + 1, detail, { fontFamily: FONT, fontSize: '12px', color: danger ? DANGER : MUTED }).setOrigin(1, 0));
-      y += 21;
+      this.panel.add(this.add.text(inner + innerW, y + 1, detail, { fontFamily: FONT, fontSize: '11px', color: danger ? DANGER : MUTED }).setOrigin(1, 0));
+      y += 17;
+      const g = this.add.graphics();
+      this.panel.add(g);
+      // Slot 0 is the base production, always visible; slots 1..12 hold the cubes.
+      for (let i = 0; i <= slots; i++) {
+        const cx = inner + slotW * (i + 0.5);
+        const uncovered = i <= placed;
+        const current = i === placed;
+        g.fillStyle(current ? RESOURCE_COLORS[r] : 0x0b1120, current ? 0.35 : 1).fillRoundedRect(cx - slotW / 2 + 1, y, slotW - 2, 22, 3);
+        if (uncovered) {
+          small(cx, y + 5, `${PRODUCTION[i] ?? ''}`, current ? INK : MUTED, current ? 11 : 10);
+        } else {
+          g.fillStyle(RESOURCE_COLORS[r], 1).fillRect(cx - 6, y + 5, 12, 12);
+          g.lineStyle(1, 0x05070d, 0.8).strokeRect(cx - 6, y + 5, 12, 12);
+        }
+      }
+      y += 28;
     }
-    const line = (t: string) => {
-      this.panel.add(this.add.text(x + 10, y + 1, t, { fontFamily: FONT, fontSize: '13px', color: INK }));
-      y += 20;
-    };
-    line(`Influence discs: ${me.discsOnTrack} left · ${me.discsOnActions} on actions`);
-    line(`Colony ships: ${'●'.repeat(me.colonyShips)}${'○'.repeat(Math.max(0, 3 - me.colonyShips))}`);
+
+    // Influence track: discs cover upkeep coins, rightmost first.
+    const discW = innerW / INFLUENCE_DISCS;
+    const off = INFLUENCE_DISCS - me.discsOnTrack;
+    const player = this.view?.players.find((p) => p.id === me.id);
+    const discColor = player ? PLAYER_COLORS[player.color] : 0xffffff;
+    this.panel.add(this.add.text(inner, y, `Influence · upkeep ${upkeep(me)}`, { fontFamily: FONT, fontSize: '13px', color: INK, fontStyle: 'bold' }));
+    const onSectors = off - me.discsOnActions;
+    this.panel.add(this.add.text(inner + innerW, y + 1, `${onSectors} on sectors · ${me.discsOnActions} on actions`, { fontFamily: FONT, fontSize: '11px', color: MUTED }).setOrigin(1, 0));
+    y += 17;
+    const tg = this.add.graphics();
+    this.panel.add(tg);
+    for (let i = 0; i < INFLUENCE_DISCS; i++) {
+      const cx = inner + discW * (i + 0.5);
+      // Slot i shows the upkeep you pay once i+1 discs are off the track.
+      const uncovered = i < off;
+      const current = i === off - 1;
+      tg.fillStyle(current ? 0xe8c547 : 0x0b1120, current ? 0.3 : 1).fillRoundedRect(cx - discW / 2 + 1, y, discW - 2, 22, 3);
+      if (uncovered) {
+        small(cx, y + 5, `${UPKEEP[i + 1] ?? ''}`, current ? INK : MUTED, current ? 11 : 10);
+      } else {
+        tg.fillStyle(discColor, 1).fillCircle(cx, y + 11, Math.min(8, discW / 2 - 2));
+        tg.lineStyle(1, 0x05070d, 0.8).strokeCircle(cx, y + 11, Math.min(8, discW / 2 - 2));
+      }
+    }
+    y += 26;
+    // Discs spent on actions come back at the end of the round.
+    if (me.discsOnActions > 0) {
+      small(inner, y, 'On actions (back at round end):', MUTED, 11, 0);
+      const ag = this.add.graphics();
+      this.panel.add(ag);
+      for (let i = 0; i < me.discsOnActions; i++) {
+        ag.fillStyle(discColor, 0.85).fillCircle(inner + 176 + i * 14, y + 7, 5);
+      }
+      y += 18;
+    }
+
+    // Colony ships, techs, reputation.
+    const cs = this.add.graphics();
+    this.panel.add(cs);
+    small(inner, y + 1, 'Colony ships', INK, 12, 0);
+    for (let i = 0; i < COLONY_SHIPS; i++) {
+      const cx = inner + 88 + i * 18;
+      if (i < me.colonyShips) cs.fillStyle(0xd8deea, 1).fillTriangle(cx - 6, y + 13, cx + 6, y + 13, cx, y + 2);
+      else cs.lineStyle(1, 0x5b6478, 1).strokeTriangle(cx - 6, y + 13, cx + 6, y + 13, cx, y + 2);
+    }
+    y += 20;
     const rep = me.reputation.reduce((a, b) => a + b, 0);
-    line(`Techs: ${me.techs.length} (${techVp(me.techs)} VP) · Reputation: ${rep} VP${me.reputation.length ? ` (${me.reputation.join(', ')})` : ''}`);
-    y += 4;
+    small(inner, y, `Techs ${me.techs.length} (${techVp(me.techs)} VP) · Reputation ${rep} VP${me.reputation.length ? ` (${me.reputation.join(', ')})` : ''}`, MUTED, 11, 0);
+    y += 20;
+
     if (forecast && me.storage.money + income.money < 0) {
-      const warn = this.add.text(x + 10, y, "You can't pay upkeep yet: before the next round you'll have to trade or give up sectors.", { fontFamily: FONT, fontSize: '12px', color: DANGER, wordWrap: { width: w - 20 } });
+      const warn = this.add.text(inner, y, "You can't pay upkeep yet: before the next round you'll have to trade or give up sectors.", { fontFamily: FONT, fontSize: '12px', color: DANGER, wordWrap: { width: innerW } });
       this.panel.add(warn);
       y += warn.height + 6;
     }
-    box.fillStyle(0x121b31, 1).fillRoundedRect(x, top, w, y - top, 8);
-    return y + 12;
+    box.fillStyle(0x121b31, 0.96).fillRoundedRect(x, top, w, y - top, 8);
+    return y + 10;
   }
 
   private drawActions(v: PlayerView, me: Player, text: (t: string, size?: number, color?: string) => unknown, buttonRow: (b: ButtonSpec[]) => void) {
@@ -846,7 +971,7 @@ export class GameScene extends Phaser.Scene {
     this.overlay.add(roundText);
 
     // Ship tokens with hit points.
-    const tokens = new Map<string, { box: Phaser.GameObjects.Graphics; bar: Phaser.GameObjects.Graphics; x: number; y: number; hp: number; damage: number; label: Phaser.GameObjects.Text; dead: boolean }>();
+    const tokens = new Map<string, { box: Phaser.GameObjects.Container; bar: Phaser.GameObjects.Graphics; x: number; y: number; hp: number; damage: number; label: Phaser.GameObjects.Text; dead: boolean }>();
     const colW = (W - 60) / 2;
     battle.sides.forEach((side, si) => {
       const cx = left + 20 + si * (colW + 20);
@@ -854,9 +979,11 @@ export class GameScene extends Phaser.Scene {
       side.ships.forEach((ship, i) => {
         const tx = cx + (i % 3) * (colW / 3);
         const ty = top + 88 + Math.floor(i / 3) * 62;
-        const b = this.add.graphics();
-        b.fillStyle(0x05070d, 1).fillRoundedRect(tx, ty, colW / 3 - 8, 52, 6);
-        b.lineStyle(2, this.ownerColor(side.owner), 1).strokeRoundedRect(tx, ty, colW / 3 - 8, 52, 6);
+        const frame = this.add.graphics();
+        frame.fillStyle(0x05070d, 1).fillRoundedRect(tx, ty, colW / 3 - 8, 52, 6);
+        frame.lineStyle(2, this.ownerColor(side.owner), 1).strokeRoundedRect(tx, ty, colW / 3 - 8, 52, 6);
+        const b = this.add.container(0, 0, [frame]);
+        this.shipSprite(b, ship.kind, side.owner, tx + colW / 3 - 30, ty + 18, 26);
         const name = ship.kind in NPC_STATS ? NPC_STATS[ship.kind as 'ancient'].name : SHIP_CLASSES[ship.kind as ShipType]?.name ?? ship.kind;
         const label = this.add.text(tx + 6, ty + 5, name, { fontFamily: FONT, fontSize: '12px', color: INK });
         const bar = this.add.graphics();
