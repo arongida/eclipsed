@@ -25,3 +25,10 @@ test('discovery and structure moves are parsed strictly', () => {
   assert.deepEqual(parseMove({ type: 'build', builds: [{ ship: 'monolith', q: 1, r: 1 }] }), { type: 'build', builds: [{ ship: 'monolith', q: 1, r: 1 }] });
   assert.equal(parseMove({ type: 'build', builds: [{ ship: 'castle', q: 1, r: 1 }] }), null);
 });
+
+test('species and double research are parsed strictly', () => {
+  assert.deepEqual(parseMove({ type: 'chooseSpecies', species: 'draco' }), { type: 'chooseSpecies', species: 'draco' });
+  assert.equal(parseMove({ type: 'chooseSpecies', species: 'zorg' }), null);
+  assert.deepEqual(parseMove({ type: 'research', tech: 'plasma', also: 'fusion' }), { type: 'research', tech: 'plasma', also: 'fusion' });
+  assert.equal(parseMove({ type: 'research', tech: 'plasma', also: 3 }), null);
+});

@@ -11,7 +11,7 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, type Room } from '@colyseus/sdk';
-import { explorableZones, type PlayerView } from '@eclipsed/rules';
+import { explorableZones, tile, type PlayerView } from '@eclipsed/rules';
 
 const port = 2600 + Math.floor(Math.random() * 300);
 const url = `http://127.0.0.1:${port}`;
@@ -101,7 +101,10 @@ test('a game survives everyone leaving and a server restart', async () => {
       a.room.send('move', { type: 'placeSector', rotation: drawn.pending.rotations[0], takeControl: true });
     }
     const afterA = await until(() => latest(b.views, (v) => v.activeSeat === 1 && !v.pending), "Bence's turn");
-    if (drawn.pending) assert.equal(afterA.sectors.find((s) => s.q === aTarget.q && s.r === aTarget.r)?.owner, aId);
+    // Guarded sectors can't be taken until their guards are beaten.
+    if (drawn.pending && tile(drawn.pending.tileId).guards.length === 0) {
+      assert.equal(afterA.sectors.find((s) => s.q === aTarget.q && s.r === aTarget.r)?.owner, aId);
+    }
 
     // Everyone leaves, then the server goes down.
     await a.room.leave();

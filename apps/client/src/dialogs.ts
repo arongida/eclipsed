@@ -2,10 +2,13 @@ import {
   PARTS,
   SHIP_CLASSES,
   SHIP_TYPES,
+  SPECIES,
+  SPECIES_IDS,
   TECHS,
   TECH_CATEGORIES,
   TECH_DISCOUNT,
   TECH_TRACK_VP,
+  activationsFor,
   ancientPartsProblem,
   blueprintProblem,
   blueprintStats,
@@ -16,6 +19,7 @@ import {
   type PlayerView,
   type ShipPart,
   type ShipType,
+  type SpeciesId,
   type TechCategory,
 } from '@eclipsed/rules';
 
@@ -80,11 +84,27 @@ abstract class Dialog {
 
 /** The tech market, one colour-coded column per branch, with your track and your price for each tech. */
 export class ResearchDialog extends Dialog {
+  private state: { v: PlayerView; me: Player; canResearch: boolean } | null = null;
+  /** Techs picked so far, for species that research two at once. */
+  private picked: string[] = [];
+
   constructor(private send: (m: Move) => void) {
     super('research-dialog');
   }
 
   open(v: PlayerView, me: Player, canResearch: boolean) {
+    this.state = { v, me, canResearch };
+    this.picked = [];
+    this.render();
+    this.show();
+  }
+
+  private render() {
+    const { v, me, canResearch } = this.state!;
+    const limit = activationsFor(me, 'research');
+    // Prices count the techs already picked in this action.
+    const owned = [...me.techs, ...this.picked];
+    const spent = this.picked.reduce((sum, id, i) => sum + techCost(id, [...me.techs, ...this.picked.slice(0, i)]), 0);
     const cols = $('#research-cols', this.root);
     cols.replaceChildren();
     const counts = new Map<string, number>();
@@ -102,7 +122,8 @@ export class ResearchDialog extends Dialog {
       for (let i = 0; i < TECH_TRACK_VP.length - 1; i++) {
         const filled = i < owned.length;
         const slot = el('div', { className: `slot${filled ? ' filled' : ''}${i === owned.length ? ' next' : ''}`, title: filled ? TECHS[owned[i]!]!.name : `Next tech here costs ${TECH_DISCOUNT[Math.min(i, TECH_DISCOUNT.length - 1)]} less` });
-        slot.append(filled ? style.mark : `−${TECH_DISCOUNT[Math.min(i, TECH_DISCOUNT.length - 1)]}`);
+        const off = TECH_DISCOUNT[Math.min(i, TECH_DISCOUNT.length - 1)] ?? 0;
+        slot.append(filled ? style.mark : off ? `−${off}` : '·');
         const vp = TECH_TRACK_VP[i + 1] ?? 0;
         if (vp > 0) slot.append(el('span', { className: 'vp' }, [`${vp}VP`]));
         track.append(slot);
@@ -114,23 +135,31 @@ export class ResearchDialog extends Dialog {
       for (const id of ids) {
         const t = TECHS[id]!;
         const mine = me.techs.includes(id);
-        const cost = techCost(id, me.techs);
+        const picked = this.picked.includes(id);
+        const cost = techCost(id, picked ? [...me.techs, ...this.picked.slice(0, this.picked.indexOf(id))] : owned);
         const left = counts.get(id) ?? 0;
-        const affordable = me.storage.science >= cost;
+        const affordable = picked || me.storage.science - spent >= cost;
         const price = el('div', { className: 'price' }, mine ? ['✓'] : [`${cost}`]);
         if (!mine && cost < t.cost) price.append(el('s', {}, [`${t.cost}`]));
         const pips = el('div', { className: 'pips', title: `${left} left in the market` });
         for (let i = 0; i < left; i++) pips.append(el('i'));
-        const card = el('div', { className: `tech${mine ? ' owned' : ''}${!mine && affordable && canResearch ? ' can' : ''}` }, [
+        const card = el('div', { className: `tech${mine ? ' owned' : ''}${picked ? ' picked' : ''}${!mine && affordable && canResearch ? ' can' : ''}` }, [
           el('div', { className: 'head' }, [el('b', {}, [t.name]), price]),
           el('div', { className: 'text' }, [t.text]),
           pips,
         ]);
         if (!mine && left > 0) {
-          const b = el('button', { type: 'button', textContent: affordable ? 'Research' : `Need ${cost} science`, disabled: !canResearch || !affordable });
+          const full = !picked && this.picked.length >= limit;
+          const label = picked ? 'Unpick' : !affordable ? `Need ${cost} science` : limit > 1 ? 'Pick' : 'Research';
+          const b = el('button', { type: 'button', textContent: label, disabled: !canResearch || !affordable || full });
           b.addEventListener('click', () => {
-            this.send({ type: 'research', tech: id });
-            this.close();
+            if (limit === 1) {
+              this.send({ type: 'research', tech: id });
+              this.close();
+              return;
+            }
+            this.picked = picked ? this.picked.filter((x) => x !== id) : [...this.picked, id];
+            this.render();
           });
           card.append(b);
         }
@@ -140,9 +169,19 @@ export class ResearchDialog extends Dialog {
       cols.append(col);
     }
     $('#research-intro', this.root).textContent = canResearch
-      ? `You have ${me.storage.science} science. Pick one tech: every tech in a branch makes the next one there cheaper, and 4+ in one branch scores VP.`
+      ? `You have ${me.storage.science} science. Pick ${limit > 1 ? `up to ${limit} techs` : 'one tech'}: every tech in a branch makes the next one there cheaper, and 4+ in one branch scores VP.`
       : 'The tech market. You can research on your turn.';
-    this.show();
+    const footer = $('#research-footer', this.root);
+    footer.replaceChildren();
+    if (limit > 1 && canResearch) {
+      const go = el('button', { type: 'button', textContent: this.picked.length ? `Research ${this.picked.length} for ${spent} science` : 'Pick up to 2 techs', disabled: this.picked.length === 0 });
+      go.addEventListener('click', () => {
+        const [tech, also] = this.picked;
+        this.send(also ? { type: 'research', tech: tech!, also } : { type: 'research', tech: tech! });
+        this.close();
+      });
+      footer.append(go);
+    }
   }
 }
 
@@ -260,7 +299,7 @@ export class UpgradeDialog extends Dialog {
     tray.append(parts);
 
     const placed = this.changes().filter((c) => c.part !== null).length;
-    const limit = me.passed ? 1 : 2;
+    const limit = activationsFor(me, 'upgrade');
     const ancient = ancientPartsProblem(this.draft!, me.ancientParts);
     const valid = SHIP_TYPES.every((t) => !blueprintProblem(t, this.draft![t], me.techs, me.ancientParts)) && !ancient;
     $('#upgrade-count', this.root).textContent = `${placed}/${limit} new part${limit === 1 ? '' : 's'}${me.passed ? ' (reaction)' : ''}`;
@@ -296,4 +335,51 @@ function gunSummary(cannons: number[]): string {
   const counts = new Map<number, number>();
   for (const d of cannons) counts.set(d, (counts.get(d) ?? 0) + 1);
   return [...counts].map(([d, n]) => (n > 1 ? `${n}×${d}` : `${d}`)).join('+');
+}
+
+/** Colour and mark for each species, used in the lobby and next to player names. */
+export const SPECIES_STYLE: Record<SpeciesId, { color: string; mark: string }> = {
+  terran: { color: '#8fb3ff', mark: '◎' },
+  vael: { color: '#e8c547', mark: '◆' },
+  hydrel: { color: '#5aa8e8', mark: '❖' },
+  sylvan: { color: '#5fc46a', mark: '✿' },
+  draco: { color: '#b48cff', mark: '☾' },
+  mechanon: { color: '#b7c0d2', mark: '⚙' },
+  kharr: { color: '#e5605a', mark: '⚔' },
+};
+
+/** Pick a species in the lobby. */
+export class SpeciesDialog extends Dialog {
+  constructor(private send: (m: Move) => void) {
+    super('species-dialog');
+  }
+
+  open(v: PlayerView) {
+    const grid = $('#species-grid', this.root);
+    grid.replaceChildren();
+    const me = v.players.find((p) => p.id === v.you);
+    for (const id of SPECIES_IDS) {
+      const sp = SPECIES[id];
+      const style = SPECIES_STYLE[id];
+      const takenBy = id === 'terran' ? undefined : v.players.find((p) => p.species === id && p.id !== v.you);
+      const mine = me?.species === id;
+      const card = el('div', { className: `species${mine ? ' mine' : ''}${takenBy ? ' taken' : ''}` }, [
+        el('div', { className: 'emblem' }, [style.mark]),
+        el('b', {}, [sp.name]),
+        el('div', { className: 'tagline' }, [sp.tagline]),
+        el('ul', {}, sp.traits.map((t) => el('li', {}, [t]))),
+      ]);
+      card.style.setProperty('--sp', style.color);
+      if (takenBy) card.append(el('div', { className: 'who' }, [`Taken by ${takenBy.name}`]));
+      else if (mine) card.append(el('div', { className: 'who' }, ['Your species']));
+      else {
+        card.addEventListener('click', () => {
+          this.send({ type: 'chooseSpecies', species: id });
+          this.close();
+        });
+      }
+      grid.append(card);
+    }
+    this.show();
+  }
 }

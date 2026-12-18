@@ -1,4 +1,5 @@
-import { shipsAt } from './map.js';
+import { friendly, shipsAt } from './map.js';
+import { speciesOf } from './species.js';
 import { nextRandom, shuffle } from './rng.js';
 import { NPC_STATS, SHIP_CLASSES, blueprintStats, isNpc, type ShipStats } from './ships.js';
 import type { BattleEvent, BattleReport, BattleShip, GameState, Player, Sector, Ship } from './types.js';
@@ -33,7 +34,10 @@ export function shipKind(ship: Ship): string {
 
 /** Who must fight where: sectors holding ships of two or more owners. */
 export function contestedSectors(s: GameState): Sector[] {
-  return s.sectors.filter((sec) => new Set(shipsAt(s, sec).map((x) => x.owner)).size >= 2);
+  return s.sectors.filter((sec) => {
+    const owners = [...new Set(shipsAt(s, sec).map((x) => x.owner))];
+    return owners.some((a) => owners.some((b) => !friendly(s, a, b)));
+  });
 }
 
 function roll(s: GameState): number {
@@ -151,7 +155,7 @@ function drawReputation(s: GameState, p: Player, count: number): void {
   if (drawn.length === 0) return;
   const best = drawn[0]!;
   const returned = drawn.slice(1);
-  if (p.reputation.length < REPUTATION_SLOTS) {
+  if (p.reputation.length < speciesOf(p).reputationSlots) {
     p.reputation.push(best);
   } else {
     const lowest = Math.min(...p.reputation);
@@ -182,14 +186,19 @@ export function runCombatPhase(s: GameState): void {
     const drawsBy: Record<string, number> = {};
     while (owners.length >= 2) {
       // The sector's owner (or its guards) defends; the most recent arrival attacks first.
-      const npc = owners.find((o) => isNpc(o));
-      const defender = owners.find((o) => o === sector.owner) ?? npc ?? owners[0]!;
+      // Allies (Ancients and their heirs) never fight each other.
+      const enemiesOf = (o: string) => owners.filter((x) => !friendly(s, o, x));
+      const npc = owners.find((o) => isNpc(o) && enemiesOf(o).length > 0);
+      const first = owners.find((o) => o === sector.owner && enemiesOf(o).length > 0) ?? npc ?? owners.find((o) => enemiesOf(o).length > 0);
+      if (!first) break;
+      const defender = first;
       const newest = (o: string) => Math.max(...shipsAt(s, sector).filter((x) => x.owner === o).map((x) => Number(x.id.slice(1)) || 0));
-      const attacker = owners.filter((o) => o !== defender).sort((a, b) => newest(b) - newest(a))[0]!;
+      const attacker = enemiesOf(defender).sort((a, b) => newest(b) - newest(a))[0]!;
       const { report, kills } = fight(s, sector, defender, attacker);
       for (const o of [defender, attacker]) {
         if (isNpc(o)) continue;
-        drawsBy[o] = Math.min(REPUTATION_MAX_DRAW, (drawsBy[o] ?? 0) + 1 + (kills[o] ?? 0));
+        const bonus = speciesOf(s.players.find((p) => p.id === o)).reputationBonus;
+        drawsBy[o] = Math.min(REPUTATION_MAX_DRAW + bonus, (drawsBy[o] ?? 0) + 1 + bonus + (kills[o] ?? 0));
       }
       report.reputationDraws = Object.fromEntries([defender, attacker].filter((o) => !isNpc(o)).map((o) => [o, drawsBy[o] ?? 0]));
       s.battles.push(report);
@@ -206,7 +215,7 @@ export function runCombatPhase(s: GameState): void {
 
   // Ships left alone in someone else's sector bomb its population.
   for (const sector of s.sectors) {
-    const owners = [...new Set(shipsAt(s, sector).map((x) => x.owner))];
+    const owners = [...new Set(shipsAt(s, sector).map((x) => x.owner))].filter((o) => !isNpc(o) || !sector.owner || !friendly(s, sector.owner, o));
     if (owners.length !== 1) continue;
     const invader = owners[0]!;
     if (isNpc(invader) || !sector.owner || sector.owner === invader) continue;
@@ -237,7 +246,9 @@ export function runCombatPhase(s: GameState): void {
   // A player alone in an uncontrolled sector takes it, if they have a disc to spare.
   for (const sector of s.sectors) {
     if (sector.owner) continue;
-    const owners = [...new Set(shipsAt(s, sector).map((x) => x.owner))];
+    const all = [...new Set(shipsAt(s, sector).map((x) => x.owner))];
+    // Allied Ancients don't stand in the way.
+    const owners = all.filter((o) => !isNpc(o) || !all.some((p) => !isNpc(p) && friendly(s, p, o)));
     if (owners.length !== 1 || isNpc(owners[0]!)) continue;
     const p = s.players.find((x) => x.id === owners[0]);
     if (!p || p.discsOnTrack <= 0) continue;

@@ -1,8 +1,9 @@
 import type { StructureKind } from './discovery.js';
+import type { SpeciesId } from './species.js';
 import type { Blueprints, NpcKind, ShipType } from './ships.js';
 
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -37,6 +38,8 @@ export interface Player {
   passed: boolean;
   /** After passing: still take reaction turns (Upgrade, Build or Move with one activation). */
   reactions: boolean;
+  /** Chosen in the lobby; changes the starting position and a few rules. */
+  species: SpeciesId;
   storage: Resources;
   /** Population cubes still on each track. Cubes on planets raise production. */
   populationOnTrack: Resources;
@@ -159,7 +162,7 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 6;
+  schemaVersion: 7;
   id: string;
   /** Number of moves applied. Used for optimistic saving. */
   version: number;
@@ -219,6 +222,7 @@ export interface InfluenceStep {
 
 export type Move =
   | { type: 'join'; name: string }
+  | { type: 'chooseSpecies'; species: SpeciesId }
   | { type: 'start' }
   | { type: 'explore'; q: number; r: number }
   | { type: 'placeSector'; rotation: number; takeControl: boolean }
@@ -227,7 +231,7 @@ export type Move =
   | { type: 'colonize'; q: number; r: number; planet: number; cube: Resource }
   | { type: 'trade'; from: Resource; to: Resource; amount: number }
   | { type: 'abandonSector'; q: number; r: number }
-  | { type: 'research'; tech: string }
+  | { type: 'research'; tech: string; /** A second tech, for species that research two at once. */ also?: string }
   | { type: 'upgrade'; changes: { ship: ShipType; slot: number; part: string | null }[] }
   | { type: 'build'; builds: { ship: ShipType | StructureKind; q: number; r: number }[] }
   | { type: 'resolveDiscovery'; index: number; keep: boolean }

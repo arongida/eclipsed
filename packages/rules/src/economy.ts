@@ -1,3 +1,4 @@
+import { speciesOf } from './species.js';
 import { RESOURCES, type Player, type Resource, type Resources } from './types.js';
 
 /**
@@ -29,7 +30,8 @@ export function production(player: Player, resource: Resource): number {
 }
 
 export function upkeep(player: Player): number {
-  const off = INFLUENCE_DISCS - player.discsOnTrack;
+  // Species with fewer discs simply have fewer to put to work; the costs are the same.
+  const off = speciesOf(player).discs - player.discsOnTrack;
   return UPKEEP[Math.min(Math.max(off, 0), UPKEEP.length - 1)] ?? 0;
 }
 

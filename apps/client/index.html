@@ -51,6 +51,7 @@
       .tech { position: relative; border: 1px solid #2a3550; border-left: 4px solid var(--cat); border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: 13px; background: #0b1120; transition: transform 0.12s, box-shadow 0.12s; }
       .tech.can:hover { transform: translateY(-2px); box-shadow: 0 6px 16px #0008, 0 0 0 1px var(--cat); }
       .tech.owned { opacity: 0.5; }
+      .tech.picked { box-shadow: 0 0 0 2px var(--cat), 0 0 18px color-mix(in srgb, var(--cat) 40%, transparent); }
       .tech .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
       .tech b { font-size: 14px; }
       .tech .price { flex: none; min-width: 26px; padding: 2px 7px; border-radius: 12px; background: #e86fa8; color: #05070d; font-weight: 700; text-align: center; }
@@ -92,6 +93,17 @@
       .tray-title { margin-top: 14px; font-size: 13px; color: #8b97b0; }
       .tray { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px; margin-top: 6px; }
       #upgrade-count.over { color: #ff8a80; }
+      #species-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-top: 12px; }
+      .species { --sp: #888; position: relative; padding: 12px 14px 12px; border-radius: 10px; border: 1px solid #2a3550; border-top: 3px solid var(--sp); background: color-mix(in srgb, var(--sp) 6%, #0b1120); cursor: pointer; transition: transform 0.12s, box-shadow 0.12s; }
+      .species:hover { transform: translateY(-2px); box-shadow: 0 8px 20px #0008, 0 0 0 1px var(--sp); }
+      .species.mine { box-shadow: 0 0 0 2px var(--sp), 0 0 22px color-mix(in srgb, var(--sp) 35%, transparent); }
+      .species.taken { opacity: 0.45; cursor: default; transform: none; }
+      .species .emblem { float: right; width: 38px; height: 38px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #05070d; background: var(--sp); box-shadow: 0 0 12px color-mix(in srgb, var(--sp) 60%, transparent); }
+      .species b { font-size: 16px; color: var(--sp); }
+      .species .tagline { margin: 4px 0 6px; font-size: 13px; color: #b7c0d2; font-style: italic; }
+      .species ul { margin: 0; padding-left: 18px; font-size: 13px; }
+      .species li { margin: 2px 0; }
+      .species .who { margin-top: 8px; font-size: 12px; color: var(--sp); font-weight: 600; }
       @media (max-width: 760px) { .tech-cols, #upgrade-blueprints { grid-template-columns: 1fr; } }
     </style>
   </head>
@@ -160,6 +172,17 @@
         <h2 id="research-title">Research</h2>
         <p id="research-intro">Pick one tech from the market. Each tech you own in a category makes the next one there cheaper, and 4+ in one category scores VP at the end.</p>
         <div class="tech-cols" id="research-cols"></div>
+        <div class="row" id="research-footer" style="display:flex; gap:8px; margin-top:14px"></div>
+        <div class="status" role="status"></div>
+      </div>
+    </div>
+
+    <div id="species-dialog" class="dialog" role="dialog" aria-labelledby="species-title">
+      <div class="card">
+        <button class="close" type="button" aria-label="Close">×</button>
+        <h2 id="species-title">Choose your species</h2>
+        <p>Each species starts differently and bends a few rules. Each can be picked once per game, except the Terran Union.</p>
+        <div id="species-grid"></div>
         <div class="status" role="status"></div>
       </div>
     </div>

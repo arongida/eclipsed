@@ -1,8 +1,16 @@
 import { HEX_DIRECTIONS, hexDistance, hexEquals, type Hex } from './hex.js';
 import { rotatedWormholes } from './tiles.js';
-import { MAP_RADIUS, type GameState, type Ring, type Sector, type Ship } from './types.js';
+import { speciesOf } from './species.js';
+import { MAP_RADIUS, type GameState, type Player, type Ring, type Sector, type Ship } from './types.js';
 
-type Board = Pick<GameState, 'sectors'> & { ships?: Ship[] };
+type Board = Pick<GameState, 'sectors'> & { ships?: Ship[]; players?: Pick<Player, 'id' | 'species'>[] };
+
+/** Two sides that won't fight: the same owner, or Ancients and a species allied with them. */
+export function friendly(board: { players?: Pick<Player, 'id' | 'species'>[] }, a: string, b: string): boolean {
+  if (a === b) return true;
+  const allied = (p: string, q: string) => q === 'ancient' && speciesOf(board.players?.find((x) => x.id === p)).ancientAllies;
+  return allied(a, b) || allied(b, a);
+}
 
 const ORIGIN: Hex = { q: 0, r: 0 };
 
@@ -46,7 +54,7 @@ export function shipsAt(board: Board, h: Hex): Ship[] {
 
 /** Ships in the sector that aren't yours: other players' and non-player ships. */
 export function hostileShipsAt(board: Board, h: Hex, playerId: string): Ship[] {
-  return shipsAt(board, h).filter((s) => s.owner !== playerId);
+  return shipsAt(board, h).filter((s) => !friendly(board, playerId, s.owner));
 }
 
 /**

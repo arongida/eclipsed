@@ -1,5 +1,5 @@
 import { Room, type Client } from '@colyseus/core';
-import { SHIP_TYPES, activePlayer, applyMove, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
+import { SHIP_TYPES, activePlayer, applyMove, isSpecies, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
 import { isValidToken, publicIdFromToken } from './identity.js';
 import { services } from './services.js';
 
@@ -180,8 +180,13 @@ export function parseMove(payload: unknown): Move | null {
       }
       return { type: 'influence', steps };
     }
-    case 'research':
-      return typeof m.tech === 'string' && m.tech.length < 40 ? { type: 'research', tech: m.tech } : null;
+    case 'research': {
+      if (typeof m.tech !== 'string' || m.tech.length >= 40) return null;
+      if (m.also === undefined) return { type: 'research', tech: m.tech };
+      return typeof m.also === 'string' && m.also.length < 40 ? { type: 'research', tech: m.tech, also: m.also } : null;
+    }
+    case 'chooseSpecies':
+      return isSpecies(m.species) ? { type: 'chooseSpecies', species: m.species } : null;
     case 'upgrade': {
       if (!Array.isArray(m.changes) || m.changes.length > 16) return null;
       const changes: { ship: ShipType; slot: number; part: string | null }[] = [];

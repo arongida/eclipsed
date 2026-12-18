@@ -1,11 +1,9 @@
 import Phaser from 'phaser';
 import {
   ADVANCED_PLANET_TECH,
-  COLONY_SHIPS,
   DISCOVERIES,
   DISCOVERY_VP,
   STRUCTURES,
-  INFLUENCE_DISCS,
   POPULATION_PER_TRACK,
   PRODUCTION,
   UPKEEP,
@@ -15,9 +13,12 @@ import {
   PARTS,
   RESOURCES,
   ROUNDS,
+  SPECIES,
+  activationsFor,
+  speciesOf,
+  tradeRate,
   SHIP_CLASSES,
   SHIP_TYPES,
-  TRADE_RATE,
   blueprintStats,
   buildCost,
   canAct,
@@ -54,7 +55,7 @@ import {
   type ShipType,
   type StructureKind,
 } from '@eclipsed/rules';
-import { ResearchDialog, UpgradeDialog } from '../dialogs';
+import { ResearchDialog, SPECIES_STYLE, SpeciesDialog, UpgradeDialog } from '../dialogs';
 import type { GameConnection } from '../net';
 import { ACCENT, CENTER_FILL, DANGER, EDGE, FONT, INK, MUTED, PLAYER_COLORS, RESOURCE_COLORS, RESOURCE_CSS, SECTOR_FILL, WORMHOLE } from '../theme';
 
@@ -95,6 +96,7 @@ export class GameScene extends Phaser.Scene {
   private origin = { x: 0, y: 0 };
   private research!: ResearchDialog;
   private upgradeDialog!: UpgradeDialog;
+  private speciesDialog!: SpeciesDialog;
   private seenBattles = '';
   /** Screen positions of things that move, recorded while drawing, so changes can be animated. */
   private anchors: Anchors = emptyAnchors();
@@ -131,6 +133,7 @@ export class GameScene extends Phaser.Scene {
       .setVisible(false);
     this.research = new ResearchDialog((m) => this.send(m));
     this.upgradeDialog = new UpgradeDialog((m) => this.send(m));
+    this.speciesDialog = new SpeciesDialog((m) => this.send(m));
 
     this.connection.onView((v) => {
       if (v.pending?.tileId !== this.view?.pending?.tileId) this.rotationIndex = 0;
@@ -221,7 +224,9 @@ export class GameScene extends Phaser.Scene {
   private drawBoard(v: PlayerView, width: number, height: number) {
     if (v.status === 'lobby') {
       this.board.add(
-        this.add.text(width / 2, height / 2, 'Waiting for the host to start the game…', { fontFamily: FONT, fontSize: '20px', color: MUTED }).setOrigin(0.5),
+        this.add
+          .text(width / 2, height / 2, v.you === v.hostId ? 'Pick your species, invite your friends, then start the game.' : 'Pick your species while the host gets everyone in.', { fontFamily: FONT, fontSize: '20px', color: MUTED, align: 'center', wordWrap: { width: width - 60 } })
+          .setOrigin(0.5),
       );
       return;
     }
@@ -231,9 +236,8 @@ export class GameScene extends Phaser.Scene {
     const acting = !!me && canAct(v, me.id);
     // Build and Move also work as reactions after passing.
     const shipping = !!me && (acting || canReact(v, me.id));
-    const limit = me?.passed ? 1 : 0;
     const ships = this.plannedShips(v);
-    const board = { sectors: v.sectors, ships };
+    const board = { sectors: v.sectors, ships, players: v.players };
 
     if (acting && this.mode.kind === 'explore') {
       for (const z of explorableZones(v, me!.id)) this.drawZone(z, () => this.send({ type: 'explore', q: z.q, r: z.r }));
@@ -259,7 +263,7 @@ export class GameScene extends Phaser.Scene {
         const structure = isStructure(mode.ship) ? mode.ship : null;
         const ok =
           sector.owner === me!.id &&
-          mode.builds.length < (limit || 2) &&
+          mode.builds.length < activationsFor(me!, 'build') &&
           (!structure || (!sector.structures.includes(structure) && !mode.builds.some((b) => b.ship === structure && sameHex(b, sector))));
         this.drawSector(v, sector, {
           highlight: ok ? 'target' : mode.builds.some((b) => sameHex(b, sector)) ? 'chosen' : null,
@@ -280,7 +284,7 @@ export class GameScene extends Phaser.Scene {
               : () => this.setMode({ ...mode, selected: null }),
           });
         } else {
-          const movable = mode.moves.length < (limit || 3) && unpinnedCount(board, sector, me!.id) > 0;
+          const movable = mode.moves.length < activationsFor(me!, 'move') && unpinnedCount(board, sector, me!.id) > 0;
           this.drawSector(v, sector, { highlight: movable ? 'target' : null, onClick: movable ? () => this.pickShip(v, board, sector) : undefined });
         }
         continue;
@@ -289,7 +293,7 @@ export class GameScene extends Phaser.Scene {
       const isTarget = !marked && targets.some((t) => sameHex(t, sector));
       const isWithdraw = influencing && !marked && sector.owner === me!.id;
       const onClick =
-        influencing && steps.length < 2 && (isTarget || isWithdraw)
+        influencing && steps.length < activationsFor(me!, 'influence') && (isTarget || isWithdraw)
           ? () => {
               const at = { q: sector.q, r: sector.r };
               const step: InfluenceStep = isTarget ? { from: 'track', to: at } : { from: at, to: 'track' };
@@ -548,7 +552,7 @@ export class GameScene extends Phaser.Scene {
       this.board.add(g);
 
       const techOk = (cube: keyof typeof ADVANCED_PLANET_TECH) => !!me && me.techs.includes(ADVANCED_PLANET_TECH[cube]);
-      const advancedOk = !planet.advanced || planet.type === 'orbital' || (planet.type === 'wild' ? RESOURCES.some(techOk) : techOk(planet.type));
+      const advancedOk = !planet.advanced || planet.type === 'orbital' || (!!me && speciesOf(me).advancedWithoutTech) || (planet.type === 'wild' ? RESOURCES.some(techOk) : techOk(planet.type));
       const canSettle =
         !!me && v.status === 'playing' && v.phase === 'actions' && s.owner === me.id && !me.passed && me.colonyShips > 0 && !planet.cube && advancedOk && (this.mode.kind === 'idle' || this.mode.kind === 'trade');
       if (canSettle) {
@@ -670,7 +674,10 @@ export class GameScene extends Phaser.Scene {
         : v.phase === 'upkeep' ? (v.upkeepPending.includes(p.id) ? 'short on upkeep' : 'ready')
         : p.passed ? (active ? 'reacting' : p.reactions ? 'passed' : 'passed, no reactions') : active ? 'playing' : '';
       const hiddenRep = p.id !== v.you && v.status !== 'finished' && p.reputation.length > 0 ? ` +${p.reputation.length}?` : '';
-      this.panel.add(this.add.text(x + 18, y, `${p.name}${p.id === v.you ? ' (you)' : ''}`, { fontFamily: FONT, fontSize: '14px', color: INK, fontStyle: active ? 'bold' : 'normal' }));
+      const nameText = this.add.text(x + 18, y, `${p.name}${p.id === v.you ? ' (you)' : ''}`, { fontFamily: FONT, fontSize: '14px', color: INK, fontStyle: active ? 'bold' : 'normal' });
+      this.panel.add(nameText);
+      const sp = SPECIES_STYLE[p.species ?? 'terran'];
+      this.panel.add(this.add.text(x + 24 + nameText.width, y + 2, `${sp.mark} ${SPECIES[p.species ?? 'terran'].name}`, { fontFamily: FONT, fontSize: '11px', color: sp.color }));
       this.panel.add(
         this.add
           .text(x + w, y, [v.status === 'lobby' ? '' : `${sc[p.id] ?? 0}${hiddenRep} VP`, status].filter(Boolean).join(' · '), { fontFamily: FONT, fontSize: '13px', color: active ? ACCENT : MUTED })
@@ -682,6 +689,9 @@ export class GameScene extends Phaser.Scene {
 
     const me = this.me();
     if (v.status === 'lobby') {
+      if (me) {
+        buttonRow([{ label: `Species: ${SPECIES[me.species ?? 'terran'].name}`, onClick: () => this.speciesDialog.open(v), kind: 'secondary' }]);
+      }
       text('Send this link to your friends:', 13, MUTED);
       buttonRow([
         {
@@ -743,9 +753,9 @@ export class GameScene extends Phaser.Scene {
         text(`Upkeep: you are ${short} money short. Trade resources into money, or click one of your sectors on the map to give it up. The next round starts when everyone can pay.`, 13, DANGER);
         buttonRow(
           (['science', 'materials'] as const).map((from) => ({
-            label: `${TRADE_RATE} ${from} → 1 money`,
+            label: `${tradeRate(me)} ${from} → 1 money`,
             onClick: () => this.send({ type: 'trade', from, to: 'money', amount: 1 }),
-            kind: me.storage[from] >= TRADE_RATE ? ('primary' as const) : ('disabled' as const),
+            kind: me.storage[from] >= tradeRate(me) ? ('primary' as const) : ('disabled' as const),
           })),
         );
       } else {
@@ -780,9 +790,9 @@ export class GameScene extends Phaser.Scene {
         for (const to of RESOURCES) {
           buttonRow(
             RESOURCES.filter((f) => f !== to).map((from) => ({
-              label: `${TRADE_RATE} ${from} → 1 ${to}`,
+              label: `${tradeRate(me)} ${from} → 1 ${to}`,
               onClick: () => this.send({ type: 'trade', from, to, amount: 1 }),
-              kind: me.storage[from] >= TRADE_RATE ? ('secondary' as const) : ('disabled' as const),
+              kind: me.storage[from] >= tradeRate(me) ? ('secondary' as const) : ('disabled' as const),
             })),
           );
         }
@@ -801,7 +811,7 @@ export class GameScene extends Phaser.Scene {
     // Always-available tools.
     const tools: ButtonSpec[] = [];
     if (v.status === 'playing' && me && v.phase === 'actions' && !me.passed) {
-      tools.push({ label: this.mode.kind === 'trade' ? 'Close trade' : `Trade ${TRADE_RATE}:1`, onClick: () => this.setMode(this.mode.kind === 'trade' ? { kind: 'idle' } : { kind: 'trade' }), kind: 'secondary' });
+      tools.push({ label: this.mode.kind === 'trade' ? 'Close trade' : `Trade ${tradeRate(me)}:1`, onClick: () => this.setMode(this.mode.kind === 'trade' ? { kind: 'idle' } : { kind: 'trade' }), kind: 'secondary' });
     }
     if (v.status !== 'lobby') tools.push({ label: 'Techs', onClick: () => me && this.research.open(v, me, canAct(v, me.id)), kind: me ? 'secondary' : 'disabled' });
     if (v.battles.length > 0) tools.push({ label: `Battles (${v.battles.length})`, onClick: () => this.playReplay(v.battles, 0), kind: 'secondary' });
@@ -867,8 +877,9 @@ export class GameScene extends Phaser.Scene {
     }
 
     // Influence track: discs cover upkeep coins, rightmost first.
-    const discW = innerW / INFLUENCE_DISCS;
-    const off = INFLUENCE_DISCS - me.discsOnTrack;
+    const totalDiscs = speciesOf(me).discs;
+    const discW = innerW / totalDiscs;
+    const off = totalDiscs - me.discsOnTrack;
     const player = this.view?.players.find((p) => p.id === me.id);
     const discColor = player ? PLAYER_COLORS[player.color] : 0xffffff;
     this.panel.add(this.add.text(inner, y, `Influence · upkeep ${upkeep(me)}`, { fontFamily: FONT, fontSize: '13px', color: INK, fontStyle: 'bold' }));
@@ -877,7 +888,7 @@ export class GameScene extends Phaser.Scene {
     y += 17;
     const tg = this.add.graphics();
     this.panel.add(tg);
-    for (let i = 0; i < INFLUENCE_DISCS; i++) {
+    for (let i = 0; i < totalDiscs; i++) {
       const cx = inner + discW * (i + 0.5);
       this.anchors.discs[i] = { x: cx, y: y + 11 };
       // Slot i shows the upkeep you pay once i+1 discs are off the track.
@@ -908,7 +919,7 @@ export class GameScene extends Phaser.Scene {
     const cs = this.add.graphics();
     this.panel.add(cs);
     small(inner, y + 1, 'Colony ships', INK, 12, 0);
-    for (let i = 0; i < COLONY_SHIPS; i++) {
+    for (let i = 0; i < speciesOf(me).colonyShips; i++) {
       const cx = inner + 88 + i * 18;
       if (i < me.colonyShips) cs.fillStyle(0xd8deea, 1).fillTriangle(cx - 6, y + 13, cx + 6, y + 13, cx, y + 2);
       else cs.lineStyle(1, 0x5b6478, 1).strokeTriangle(cx - 6, y + 13, cx + 6, y + 13, cx, y + 2);
@@ -940,8 +951,8 @@ export class GameScene extends Phaser.Scene {
     const hasDisc = me.discsOnTrack > 0;
     const mode = this.mode;
     const reacting = me.passed;
-    const buildLimit = reacting ? 1 : 2;
-    const moveLimit = reacting ? 1 : 3;
+    const buildLimit = activationsFor(me, 'build');
+    const moveLimit = activationsFor(me, 'move');
     const cancel: ButtonSpec = { label: 'Cancel', onClick: () => this.setMode({ kind: 'idle' }), kind: 'secondary' };
     if (mode.kind === 'explore') {
       text('Click a glowing zone to explore it.', 13, ACCENT);
@@ -950,7 +961,7 @@ export class GameScene extends Phaser.Scene {
     }
     if (mode.kind === 'influence') {
       const chosen = mode.steps.map((st) => (st.to === 'track' ? 'take a disc back' : 'take a sector')).join(', ');
-      text(`Influence (${mode.steps.length}/2): click a glowing sector to take it, or one of yours to take its disc back. Also readies up to 2 colony ships.${chosen ? ` Chosen: ${chosen}.` : ''}`, 13, ACCENT);
+      text(`Influence (${mode.steps.length}/${activationsFor(me, 'influence')}): click a glowing sector to take it, or one of yours to take its disc back. Also readies up to 2 colony ships.${chosen ? ` Chosen: ${chosen}.` : ''}`, 13, ACCENT);
       buttonRow([{ label: 'Confirm', onClick: () => { this.send({ type: 'influence', steps: mode.steps }); this.mode = { kind: 'idle' }; } }, cancel]);
       return;
     }
@@ -1087,17 +1098,17 @@ export class GameScene extends Phaser.Scene {
       const at = this.anchors.sectorDiscs.get(`${sec.q},${sec.r}`);
       if (!at || old?.owner === sec.owner || !next()) continue;
       if (sec.owner) {
-        const from = sec.owner === you && prevMe ? this.anchors.discs[INFLUENCE_DISCS - prevMe.discsOnTrack + discsTaken++] : undefined;
+        const from = sec.owner === you && prevMe ? this.anchors.discs[speciesOf(prevMe).discs - prevMe.discsOnTrack + discsTaken++] : undefined;
         if (from) this.fly(this.discToken(this.ownerColor(sec.owner)), from, at, stagger());
         else this.popIn(this.discToken(this.ownerColor(sec.owner)), at, stagger());
       } else if (old?.owner) {
-        const to = old.owner === you && me ? this.anchors.discs[INFLUENCE_DISCS - me.discsOnTrack - 1 - discsBack++] : undefined;
+        const to = old.owner === you && me ? this.anchors.discs[speciesOf(me).discs - me.discsOnTrack - 1 - discsBack++] : undefined;
         if (to) this.fly(this.discToken(this.ownerColor(old.owner)), at, to, stagger());
         else this.fadeOut(this.discToken(this.ownerColor(old.owner)), at, stagger());
       }
     }
     if (me && prevMe && me.discsOnActions > prevMe.discsOnActions && this.anchors.actions) {
-      const from = this.anchors.discs[INFLUENCE_DISCS - prevMe.discsOnTrack + discsTaken];
+      const from = this.anchors.discs[speciesOf(prevMe).discs - prevMe.discsOnTrack + discsTaken];
       const to = { x: this.anchors.actions.x + (me.discsOnActions - 1) * 14, y: this.anchors.actions.y };
       if (from) this.fly(this.discToken(this.ownerColor(me.id), 5), from, to, stagger());
     }

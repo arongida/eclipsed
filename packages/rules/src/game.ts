@@ -1,11 +1,9 @@
 import {
   COLONY_SHIPS,
   COLONY_SHIPS_PER_INFLUENCE,
-  INFLUENCE_ACTIVATIONS,
   INFLUENCE_DISCS,
   POPULATION_PER_TRACK,
   STARTING_STORAGE,
-  TRADE_RATE,
   production,
   upkeep,
   upkeepBalance,
@@ -15,6 +13,7 @@ import { REPUTATION_TILES, runCombatPhase, shipStats } from './combat.js';
 import {
   connectedNeighbors,
   explorableZones,
+  friendly,
   hostileShipsAt,
   influenceTargets,
   ringOf,
@@ -25,6 +24,7 @@ import {
 } from './map.js';
 import { DISCOVERIES, DISCOVERY_VP, MONOLITH_VP, STRUCTURES, allDiscoveryTiles, type StructureKind } from './discovery.js';
 import { shuffle } from './rng.js';
+import { SPECIES, isSpecies, speciesOf, type Activations, type SpeciesId } from './species.js';
 import { SHIP_CLASSES, SHIP_TYPES, STARTING_BLUEPRINTS, ancientPartsProblem, blueprintProblem, type Blueprints, type ShipType } from './ships.js';
 import { ADVANCED_PLANET_TECH, TECHS, TECH_ROUND_DRAW, TECH_START_DRAW, allTechTiles, techCost, techVp } from './tech.js';
 import { RING_TILE_IDS, rotatedWormholes, tile } from './tiles.js';
@@ -107,13 +107,19 @@ export function upgradeState(saved: unknown): GameState | null {
   if (s?.schemaVersion === 5) {
     // v6 added discovery tiles and structures. Sectors already on the map get none.
     const g = s as unknown as GameState;
-    g.schemaVersion = 6;
+    (g as { schemaVersion: number }).schemaVersion = 6;
     for (const p of g.players) Object.assign(p, { discoveries: [], ancientParts: [] });
     for (const sec of g.sectors) Object.assign(sec, { discovery: false, structures: [] });
     g.discoveryTiles = {};
     const bag = shuffle(allDiscoveryTiles(), g.rngSeed);
     g.discoveryBag = g.status === 'lobby' ? [] : bag.items;
     g.rngSeed = bag.seed;
+  }
+  if (s?.schemaVersion === 6) {
+    // v7 added species. Everyone in a running game plays the standard one.
+    const g = s as unknown as GameState;
+    g.schemaVersion = 7;
+    for (const p of g.players) p.species = 'terran';
     return g;
   }
   return null;
@@ -206,6 +212,8 @@ export function applyMove(state: GameState, playerId: string, move: Move, now = 
 
 function reduce(s: GameState, playerId: string, move: Move): string | null {
   switch (move.type) {
+    case 'chooseSpecies':
+      return chooseSpecies(s, playerId, move.species);
     case 'join':
       return join(s, playerId, move.name);
     case 'start':
@@ -225,7 +233,7 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
     case 'abandonSector':
       return abandonSector(s, playerId, { q: move.q, r: move.r });
     case 'research':
-      return research(s, playerId, move.tech);
+      return research(s, playerId, move.tech, move.also);
     case 'upgrade':
       return upgrade(s, playerId, move.changes);
     case 'build':
@@ -258,6 +266,7 @@ function join(s: GameState, playerId: string, rawName: string): string | null {
     seat,
     passed: false,
     reactions: true,
+    species: 'terran',
     storage: { ...STARTING_STORAGE },
     populationOnTrack: { money: POPULATION_PER_TRACK, science: POPULATION_PER_TRACK, materials: POPULATION_PER_TRACK },
     discsOnTrack: INFLUENCE_DISCS,
@@ -272,6 +281,42 @@ function join(s: GameState, playerId: string, rawName: string): string | null {
   if (!s.hostId) s.hostId = playerId;
   s.log.push({ round: 0, text: `${name} joined.` });
   return null;
+}
+
+/** Pick a species in the lobby. Each one once per game, except the Terran Union. */
+function chooseSpecies(s: GameState, playerId: string, species: SpeciesId): string | null {
+  if (s.status !== 'lobby') return 'Species are chosen in the lobby.';
+  const me = findPlayer(s, playerId);
+  if (!me) return 'Join the game first.';
+  if (!isSpecies(species)) return 'Unknown species.';
+  if (species !== 'terran' && s.players.some((p) => p.id !== playerId && p.species === species)) return `${SPECIES[species].name} is already taken.`;
+  me.species = species;
+  s.log.push({ round: 0, text: `${me.name} will lead the ${SPECIES[species].name}.` });
+  return null;
+}
+
+/** Starting position for a player's species, applied when the game starts. */
+function setUpSpecies(s: GameState, p: Player, home: Sector): void {
+  const sp = speciesOf(p);
+  p.storage = { ...sp.storage };
+  p.discsOnTrack = sp.discs;
+  p.colonyShips = sp.colonyShips;
+  p.techs = [...sp.startTechs];
+  // Starting techs come out of the bag so the copies stay limited.
+  for (const id of sp.startTechs) {
+    const i = s.techBag.indexOf(id);
+    if (i >= 0) s.techBag.splice(i, 1);
+  }
+  for (const ship of sp.startShips) addShip(s, p.id, ship, home);
+}
+
+/** How many activations an action gives this player (a reaction always gives one). */
+export function activationsFor(p: Pick<Player, 'passed'> & Partial<Pick<Player, 'species'>>, kind: keyof Activations): number {
+  return p.passed ? 1 : speciesOf(p).activations[kind];
+}
+
+export function tradeRate(p: Partial<Pick<Player, 'species'>>): number {
+  return speciesOf(p).tradeRate;
 }
 
 function newSector(tileId: string, at: Hex, rotation: number, kind: Sector['kind']): Sector {
@@ -327,7 +372,6 @@ function start(s: GameState, playerId: string): string | null {
     const dir = HEX_DIRECTIONS[corners[i] ?? i] as Hex;
     const home = newSector('home', { q: dir.q * 2, r: dir.r * 2 }, 0, 'home');
     home.owner = p.id;
-    p.discsOnTrack -= 1;
     // The home sector starts settled: one cube on each basic planet.
     for (const planet of home.planets) {
       if (!planet.advanced && planet.type !== 'wild' && planet.type !== 'orbital') {
@@ -346,6 +390,11 @@ function start(s: GameState, playerId: string): string | null {
   }
   s.rngSeed = seed;
   setUpWarfare(s, true);
+  s.players.forEach((p) => {
+    const home = s.sectors.find((x) => x.kind === 'home' && x.owner === p.id)!;
+    setUpSpecies(s, p, home);
+    p.discsOnTrack -= 1;
+  });
   // The Galactic Center hides a discovery under its defenses.
   const center = s.sectors[0]!;
   const prize = s.discoveryBag.shift();
@@ -383,9 +432,9 @@ function requireAction(s: GameState, playerId: string, allowReaction = false): P
   return me;
 }
 
-/** Actions get several activations; a reaction after passing gets one. */
-function activations(me: Player, normal: number): number {
-  return me.passed ? 1 : normal;
+/** Ships cost less for some species, and with Orbital Yards; never below 1. */
+function shipDiscount(p: Pick<Player, 'techs'> & Partial<Pick<Player, 'species'>>): number {
+  return (p.techs.includes('orbital-yards') ? 1 : 0) + speciesOf(p).shipDiscount;
 }
 
 /** Every action costs a disc from the influence track, which raises upkeep. */
@@ -452,9 +501,12 @@ function placeSector(s: GameState, playerId: string, rotation: number, takeContr
   s.sectors.push(sector);
   spawnGuards(s, sector);
   s.pending = null;
-  const guards = tile(sector.tileId).guards.length;
+  // Guards that would fight the explorer; allied Ancients let them straight in.
+  const guards = tile(sector.tileId).guards.filter((g) => !friendly(s, playerId, g)).length;
+  const allies = tile(sector.tileId).guards.length - guards;
   let text = `${me.name} explored ring ${roman(pending.ring)} and placed a ${sector.vp} VP sector`;
   if (guards > 0) text += ` guarded by ${guards} ship${guards === 1 ? '' : 's'}`;
+  if (allies > 0) text += ` with ${allies} allied Ancient${allies === 1 ? '' : 's'}`;
   if (tile(sector.tileId).discovery) {
     const found = s.discoveryBag.shift();
     if (found) {
@@ -492,8 +544,9 @@ function discardSector(s: GameState, playerId: string): string | null {
 function influence(s: GameState, playerId: string, steps: InfluenceStep[]): string | null {
   const me = requireAction(s, playerId);
   if (typeof me === 'string') return me;
-  if (!Array.isArray(steps) || steps.length > INFLUENCE_ACTIVATIONS) {
-    return `Influence moves at most ${INFLUENCE_ACTIVATIONS} discs.`;
+  const influenceLimit = activationsFor(me, 'influence');
+  if (!Array.isArray(steps) || steps.length > influenceLimit) {
+    return `Influence moves at most ${influenceLimit} discs.`;
   }
   const err = spendActionDisc(me);
   if (err) return err;
@@ -532,7 +585,7 @@ function influence(s: GameState, playerId: string, steps: InfluenceStep[]): stri
       changes.push(`took a ${to.vp} VP sector`);
     }
   }
-  const flipped = Math.min(COLONY_SHIPS - me.colonyShips, COLONY_SHIPS_PER_INFLUENCE);
+  const flipped = Math.min(speciesOf(me).colonyShips - me.colonyShips, COLONY_SHIPS_PER_INFLUENCE);
   me.colonyShips += flipped;
   if (flipped > 0) changes.push(`readied ${flipped} colony ship${flipped === 1 ? '' : 's'}`);
   s.log.push({ round: s.round, text: `${me.name} used Influence${changes.length ? `: ${changes.join(', ')}` : ''}.` });
@@ -559,7 +612,7 @@ function colonize(s: GameState, playerId: string, at: Hex, planetIndex: number, 
   if (planet.type === 'orbital') {
     if (cube === 'materials') return 'Orbitals hold money or science cubes.';
   } else {
-    if (planet.advanced) {
+    if (planet.advanced && !speciesOf(me).advancedWithoutTech) {
       const needed = ADVANCED_PLANET_TECH[planet.type === 'wild' ? cube : planet.type];
       if (!me.techs.includes(needed)) return `Advanced planets need ${TECHS[needed]?.name ?? 'a tech'} first.`;
     }
@@ -580,7 +633,7 @@ function trade(s: GameState, playerId: string, from: Resource, to: Resource, amo
   if (!me) return 'You are not in this game.';
   if (!RESOURCES.includes(from) || !RESOURCES.includes(to) || from === to) return 'Pick two different resources.';
   if (!Number.isInteger(amount) || amount < 1 || amount > 50) return 'Trade a whole number, at least 1.';
-  const cost = amount * TRADE_RATE;
+  const cost = amount * tradeRate(me);
   if (me.storage[from] < cost) return `You need ${cost} ${from} for that.`;
   me.storage[from] -= cost;
   me.storage[to] += amount;
@@ -605,33 +658,43 @@ function abandonSector(s: GameState, playerId: string, at: Hex): string | null {
 }
 
 /** Research one tech from the market, paying science (cheaper for each tech you own in its category). */
-function research(s: GameState, playerId: string, techId: string): string | null {
+function research(s: GameState, playerId: string, techId: string, also?: string): string | null {
   const me = requireAction(s, playerId);
   if (typeof me === 'string') return me;
-  const t = TECHS[techId];
-  if (!t || !s.techMarket.includes(techId)) return 'That tech is not in the market.';
-  if (me.techs.includes(techId)) return 'You already have that tech.';
-  const cost = techCost(techId, me.techs);
-  if (me.storage.science < cost) return `${t.name} costs ${cost} science.`;
+  const ids = also ? [techId, also] : [techId];
+  if (ids.length > activationsFor(me, 'research')) return 'Research takes one tech.';
+  // Bought one after the other: the first one already makes the second cheaper.
+  const owned = [...me.techs];
+  const market = [...s.techMarket];
+  let total = 0;
+  const bought: string[] = [];
+  for (const id of ids) {
+    const t = TECHS[id];
+    if (!t || !market.includes(id)) return 'That tech is not in the market.';
+    if (owned.includes(id)) return `You already have ${t.name}.`;
+    const cost = techCost(id, owned);
+    total += cost;
+    if (me.storage.science < total) return ids.length > 1 ? `Those cost ${total} science together.` : `${t.name} costs ${cost} science.`;
+    owned.push(id);
+    market.splice(market.indexOf(id), 1);
+    bought.push(`${t.name} for ${cost}`);
+  }
   const err = spendActionDisc(me);
   if (err) return err;
-  me.storage.science -= cost;
-  me.techs.push(techId);
-  s.techMarket.splice(s.techMarket.indexOf(techId), 1);
-  s.log.push({ round: s.round, text: `${me.name} researched ${t.name} for ${cost} science.` });
+  me.storage.science -= total;
+  me.techs = owned;
+  s.techMarket = market;
+  s.log.push({ round: s.round, text: `${me.name} researched ${bought.join(' and ')} science.` });
   advanceTurn(s);
   return null;
 }
 
-export const UPGRADE_ACTIVATIONS = 2;
-export const BUILD_ACTIVATIONS = 2;
-export const MOVE_ACTIVATIONS = 3;
 
 /** Put up to 2 parts on your blueprints; taking parts off is free. */
 function upgrade(s: GameState, playerId: string, changes: { ship: ShipType; slot: number; part: string | null }[]): string | null {
   const me = requireAction(s, playerId, true);
   if (typeof me === 'string') return me;
-  const limit = activations(me, UPGRADE_ACTIVATIONS);
+  const limit = activationsFor(me, 'upgrade');
   if (!Array.isArray(changes) || changes.length === 0) return 'Choose at least one change.';
   if (changes.filter((c) => c.part !== null).length > limit) return `${me.passed ? 'A reaction' : 'Upgrade'} places at most ${limit} part${limit === 1 ? '' : 's'}.`;
   const next: Blueprints = structuredClone(me.blueprints);
@@ -656,15 +719,15 @@ function upgrade(s: GameState, playerId: string, changes: { ship: ShipType; slot
   return null;
 }
 
-export function buildCost(p: Pick<Player, 'techs'>, type: ShipType): number {
-  return Math.max(1, SHIP_CLASSES[type].cost - (p.techs.includes('orbital-yards') ? 1 : 0));
+export function buildCost(p: Pick<Player, 'techs'> & Partial<Pick<Player, 'species'>>, type: ShipType): number {
+  return Math.max(1, SHIP_CLASSES[type].cost - shipDiscount(p));
 }
 
 /** Build up to 2 ships in sectors you control, paying materials. */
 function build(s: GameState, playerId: string, builds: { ship: ShipType | StructureKind; q: number; r: number }[]): string | null {
   const me = requireAction(s, playerId, true);
   if (typeof me === 'string') return me;
-  const limit = activations(me, BUILD_ACTIVATIONS);
+  const limit = activationsFor(me, 'build');
   if (!Array.isArray(builds) || builds.length === 0) return 'Choose what to build.';
   if (builds.length > limit) return `${me.passed ? 'A reaction' : 'Build'} makes at most ${limit} thing${limit === 1 ? '' : 's'}.`;
   let cost = 0;
@@ -711,7 +774,7 @@ function build(s: GameState, playerId: string, builds: { ship: ShipType | Struct
 function moveShips(s: GameState, playerId: string, moves: { shipId: string; path: Hex[] }[]): string | null {
   const me = requireAction(s, playerId, true);
   if (typeof me === 'string') return me;
-  const limit = activations(me, MOVE_ACTIVATIONS);
+  const limit = activationsFor(me, 'move');
   if (!Array.isArray(moves) || moves.length === 0) return 'Choose a ship to move.';
   if (moves.length > limit) return `${me.passed ? 'A reaction' : 'Move'} makes at most ${limit} move${limit === 1 ? '' : 's'}.`;
   const work = structuredClone(s.ships);
@@ -803,7 +866,7 @@ function advanceTurn(s: GameState): void {
 /** Can't pay upkeep, but could still trade or give something up. */
 export function isShortOnUpkeep(s: Pick<GameState, 'sectors'>, p: Player): boolean {
   if (upkeepBalance(p) >= 0) return false;
-  const canTrade = p.storage.science >= TRADE_RATE || p.storage.materials >= TRADE_RATE;
+  const canTrade = p.storage.science >= tradeRate(p) || p.storage.materials >= tradeRate(p);
   const canGiveUp = s.sectors.some((x) => x.owner === p.id);
   return canTrade || canGiveUp;
 }
@@ -843,7 +906,7 @@ function finishRound(s: GameState): void {
     p.storage.materials += production(p, 'materials');
     p.discsOnTrack += p.discsOnActions;
     p.discsOnActions = 0;
-    p.colonyShips = COLONY_SHIPS;
+    p.colonyShips = speciesOf(p).colonyShips;
     p.passed = false;
     p.reactions = true;
   }
@@ -899,11 +962,12 @@ export function awardGuardedDiscoveries(s: GameState): void {
   for (const sector of s.sectors) {
     if (!sector.discovery) continue;
     const here = shipsAt(s, sector);
-    if (here.some((x) => x.type === null)) continue;
-    const fleets = [...new Set(here.map((x) => x.owner))];
+    const fleets = [...new Set(here.filter((x) => x.type !== null).map((x) => x.owner))];
     const winnerId = sector.owner ?? (fleets.length === 1 ? fleets[0] : null);
     const winner = winnerId ? findPlayer(s, winnerId) : undefined;
     if (!winner) continue;
+    // Guards still there keep it, unless they are the winner's allies.
+    if (here.some((x) => x.type === null && !friendly(s, winner.id, x.owner))) continue;
     takeDiscovery(s, winner, sector);
     s.log.push({ round: s.round, text: `${winner.name} found a discovery in a ${sector.vp} VP sector.` });
   }

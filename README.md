@@ -4,6 +4,22 @@ An online 4X inspired by the board game *Eclipse*, made for playing with friends
 
 So far: players join from a link and play 8 rounds of exploring, expanding, researching and fighting, with Eclipse's economy; the game survives everyone leaving and the server restarting; and players get told when it's their turn (Discord, email, browser push).
 
+## Species
+
+In the lobby everyone picks a species (each once per game, except the Terran Union). They start differently and bend a few rules:
+
+| Species | Strengths | Weakness |
+| --- | --- | --- |
+| Terran Union | The standard rules | None |
+| Vael Concord | Trade 2:1, start with 14 money | Only 11 influence discs |
+| Hydrel Archive | Research takes up to 2 techs per action; 8 science and Advanced Labs at the start | Start with 1 material |
+| Sylvan Bloom | 4 colony ships; settle advanced planets without the tech | Trade 4:1 |
+| Draco Remnant | Ancients are allies: they never fight you, pin you or keep you out, so you can take their sectors and discoveries | Only 3 reputation slots |
+| Mechanon Forge | Upgrade places 3 parts, Build makes 3 things, ships cost 1 material less | Start with no money |
+| Kharr Dominion | Start with a Cruiser and Deflector; 1 extra reputation draw after every battle | Start with no science |
+
+All their numbers live in `packages/rules/src/species.ts`.
+
 ## How a round plays
 
 - **Actions, one per turn.** Each action takes an influence disc off your track, and every disc off the track raises your upkeep. When you can't (or don't want to) act any more, pass. The first to pass starts the next round.
@@ -123,6 +139,6 @@ Keep the app on **one machine** (`--ha=false`). Colyseus keeps open rooms in mem
 3. **Galaxy & economy:** ringed sector stacks, wormholes, influence discs, upkeep, population tracks, colony ships, trade. ✅
 4. **Ships & combat:** research, blueprints, build/move, combat on the server with an animated replay, Ancients and Guardians, reputation. ✅
 5. **Full round loop:** reactions, first-pass bonus, upkeep and cleanup, final scores with tiebreak. ✅
-6. **Depth & polish:** pixel art ✅, discoveries, Orbitals and Monoliths ✅, animated board feedback ✅; next alien species, diplomacy, rare techs.
+6. **Depth & polish:** pixel art ✅, discoveries, Orbitals and Monoliths ✅, animated board feedback ✅, species ✅; next diplomacy and rare techs.
 
 *Eclipse* is a board game by Lautapelit.fi. This is an unofficial fan project and uses none of its art or text.
