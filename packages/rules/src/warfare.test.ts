@@ -32,7 +32,7 @@ const home = (s: GameState, id: string) => s.sectors.find((x) => x.kind === 'hom
 
 /** Put a plain, fully connected sector on the map for tests. */
 function addSector(s: GameState, q: number, r: number, owner: string | null = null): Sector {
-  const sec: Sector = { q, r, kind: 'sector', tileId: '205', rotation: 0, vp: 2, wormholes: [true, true, true, true, true, true], planets: [{ type: 'money', advanced: false, cube: null }], owner, guarded: false };
+  const sec: Sector = { q, r, kind: 'sector', tileId: '205', rotation: 0, vp: 2, wormholes: [true, true, true, true, true, true], planets: [{ type: 'money', advanced: false, cube: null }], owner, guarded: false, discovery: false, structures: [] };
   s.sectors.push(sec);
   return sec;
 }
@@ -266,7 +266,8 @@ test('games from step 3 are upgraded with ships and a market', () => {
   for (const k of ['ships', 'nextShipId', 'techMarket', 'techBag', 'reputationBag', 'battles']) delete old[k];
   for (const p of old.players as Record<string, unknown>[]) for (const k of ['techs', 'blueprints', 'reputation']) delete p[k];
   const up = upgradeState(old)!;
-  assert.equal(up.schemaVersion, 5);
+  assert.equal(up.schemaVersion, 6);
+  assert.deepEqual(up.players[0]!.discoveries, []);
   assert.ok(up.techMarket.length > 0);
   assert.ok(up.ships.some((x) => x.owner === 'gcds'));
   assert.deepEqual(up.players[0]!.blueprints, STARTING_BLUEPRINTS);

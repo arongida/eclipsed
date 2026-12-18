@@ -35,6 +35,8 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
     T({ id: 'warp-drive', name: 'Warp Drive', category: 'nano', cost: 6, minCost: 4, text: 'Ship part: move 2, +2 initiative.' }),
     T({ id: 'advanced-labs', name: 'Advanced Labs', category: 'nano', cost: 10, minCost: 6, text: 'Settle advanced science planets.' }),
     T({ id: 'orbital-yards', name: 'Orbital Yards', category: 'nano', cost: 5, minCost: 3, text: 'Ships cost 1 material less to build.' }),
+    T({ id: 'orbital-tech', name: 'Orbitals', category: 'grid', cost: 6, minCost: 4, text: 'Build Orbitals (4 materials): one more population square for money or science.' }),
+    T({ id: 'monolith-tech', name: 'Monoliths', category: 'nano', cost: 10, minCost: 6, text: 'Build Monoliths (10 materials): 3 VP each at the end.' }),
   ].map((t) => [t.id, t]),
 );
 

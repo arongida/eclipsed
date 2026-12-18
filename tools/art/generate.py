@@ -232,6 +232,69 @@ def planets() -> None:
     save(ring, "planet-ring.png")
 
 
+# ---- Structures and discoveries -----------------------------------------------------
+
+def orbital() -> None:
+    """A ring station seen at an angle: the population square an Orbital adds."""
+    s = 16
+    img = np.zeros((s, s, 4), dtype=np.uint8)
+    pal = [(40, 60, 70), (80, 120, 130), (150, 200, 205), (230, 250, 250)]
+    for y in range(s):
+        for x in range(s):
+            nx = (x + 0.5 - s / 2) / 7.4
+            ny = (y + 0.5 - s / 2) / 4.2
+            d = nx * nx + ny * ny
+            hub = (x + 0.5 - s / 2) ** 2 + (y + 0.5 - s / 2) ** 2 < 4.5
+            if 0.5 < d <= 1.0 or hub:
+                lum = 1.8 - ny * 0.9 - nx * 0.4 + (BAYER[y % 4, x % 4] - 0.5) * 0.9
+                if hub:
+                    lum += 0.6
+                img[y, x] = (*pal[int(min(3, max(0, round(lum))))], 255)
+    # Spokes.
+    for x in (3, 12):
+        img[8, x] = (*pal[1], 255)
+    save(img, "planet-orbital.png")
+
+
+def monolith() -> None:
+    """A tall obelisk with a glowing seam."""
+    w, h = 9, 20
+    img = np.zeros((h, w, 4), dtype=np.uint8)
+    for y in range(1, h):
+        half = 2 + (y > 3) + (y > 15)
+        for x in range(w // 2 - half, w // 2 + half + 1):
+            left = x < w // 2
+            v = 70 if left else 120
+            if y == 1 or x == w // 2 - half:
+                v = 160 if left else 60
+            img[y, x] = (v, v - 6, v + 18, 255)
+    for y in range(4, 16):
+        img[y, w // 2] = (255, 214, 120, 255) if y % 3 else (255, 245, 200, 255)
+    img[0, w // 2] = (255, 245, 200, 255)
+    save(img, "structure-monolith.png")
+
+
+def discovery() -> None:
+    """A face-down discovery tile: a gold hex chip with a star mark."""
+    s = 14
+    img = np.zeros((s, s, 4), dtype=np.uint8)
+    cx = cy = (s - 1) / 2
+    for y in range(s):
+        for x in range(s):
+            dx, dy = abs(x - cx), abs(y - cy)
+            # Pointy-top hexagon.
+            inside = dx <= 6.0 and dy <= 7.0 - dx * 0.577
+            if not inside:
+                continue
+            edge = dx > 5.0 or dy > 6.0 - dx * 0.577
+            lum = 2 - (y - cy) / 6 + (BAYER[y % 4, x % 4] - 0.5) * 0.8
+            pal = [(70, 46, 12), (150, 104, 30), (224, 174, 64), (255, 232, 150)]
+            img[y, x] = (*pal[int(min(3, max(0, round(lum))))], 255) if not edge else (40, 26, 8, 255)
+    for x, y in ((6, 3), (7, 3), (6, 4), (7, 4), (6, 9), (7, 9), (6, 10), (7, 10), (3, 6), (3, 7), (4, 6), (4, 7), (9, 6), (9, 7), (10, 6), (10, 7), (5, 5), (8, 5), (5, 8), (8, 8), (6, 6), (7, 6), (6, 7), (7, 7)):
+        img[y, x] = (255, 252, 230, 255)
+    save(img, "discovery.png")
+
+
 # ---- Background ---------------------------------------------------------------
 
 def value_noise(w: int, h: int, cell: int, rnd: np.random.Generator) -> np.ndarray:
@@ -285,5 +348,8 @@ if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     ships()
     planets()
+    orbital()
+    monolith()
+    discovery()
     background()
     print(f"Wrote art to {OUT}")

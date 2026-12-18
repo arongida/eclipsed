@@ -1,7 +1,8 @@
+import type { StructureKind } from './discovery.js';
 import type { Blueprints, NpcKind, ShipType } from './ships.js';
 
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -50,6 +51,18 @@ export interface Player {
   blueprints: Blueprints;
   /** SECRET to other players: VP values of the reputation tiles kept. */
   reputation: number[];
+  /** Discovery tiles found: waiting for a decision, used for their reward, or kept for 2 VP. */
+  discoveries: FoundDiscovery[];
+  /** One-of-a-kind ship parts from discoveries, usable on blueprints without research. */
+  ancientParts: string[];
+}
+
+export interface FoundDiscovery {
+  id: string;
+  status: 'new' | 'used' | 'kept';
+  /** The sector it was found in (where a cruiser or structure would go). */
+  q: number;
+  r: number;
 }
 
 /** A ship on the map: a player's, or a non-player ship (Ancient, Guardian, Center Defense). */
@@ -97,8 +110,8 @@ export interface BattleReport {
 }
 
 export interface Planet {
-  /** 'wild' takes a cube of any type. */
-  type: Resource | 'wild';
+  /** 'wild' takes a cube of any type; 'orbital' (from an Orbital structure) takes money or science. */
+  type: Resource | 'wild' | 'orbital';
   /** Advanced planets need the matching Advanced tech before they can be colonized. */
   advanced: boolean;
   /** The track the cube on this planet came from, or null when empty. */
@@ -121,6 +134,9 @@ export interface Sector {
   owner: string | null;
   /** Legacy flag; NPC ships now guard sectors. Always false. */
   guarded: boolean;
+  /** A face-down discovery tile is waiting here. */
+  discovery: boolean;
+  structures: StructureKind[];
 }
 
 export interface PendingExplore {
@@ -143,7 +159,7 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 5;
+  schemaVersion: 6;
   id: string;
   /** Number of moves applied. Used for optimistic saving. */
   version: number;
@@ -174,6 +190,10 @@ export interface GameState {
   techBag: string[];
   /** SECRET: reputation tiles still in the bag (their VP values). */
   reputationBag: number[];
+  /** SECRET: the discovery tile under each sector that has one, by "q,r". */
+  discoveryTiles: Record<string, string>;
+  /** SECRET: discovery tiles not yet placed. */
+  discoveryBag: string[];
   /** Battles fought in the last combat phase, for replays. */
   battles: BattleReport[];
   /** SECRET: seed for the deterministic random number generator. */
@@ -183,7 +203,7 @@ export interface GameState {
 }
 
 /** What one player is allowed to see. */
-export type PlayerView = Omit<GameState, 'stacks' | 'rngSeed' | 'techBag' | 'reputationBag'> & {
+export type PlayerView = Omit<GameState, 'stacks' | 'rngSeed' | 'techBag' | 'reputationBag' | 'discoveryTiles' | 'discoveryBag'> & {
   stackCounts: Record<Ring, number>;
   techBagCount: number;
   /** The id of the player this view was made for, or null for a spectator. */
@@ -209,7 +229,8 @@ export type Move =
   | { type: 'abandonSector'; q: number; r: number }
   | { type: 'research'; tech: string }
   | { type: 'upgrade'; changes: { ship: ShipType; slot: number; part: string | null }[] }
-  | { type: 'build'; builds: { ship: ShipType; q: number; r: number }[] }
+  | { type: 'build'; builds: { ship: ShipType | StructureKind; q: number; r: number }[] }
+  | { type: 'resolveDiscovery'; index: number; keep: boolean }
   | { type: 'move'; moves: { shipId: string; path: { q: number; r: number }[] }[] }
   | { type: 'pass'; reactions?: boolean }
   /** A passed player's reaction turn: do nothing now (and, with `rest`, for the rest of the round). */

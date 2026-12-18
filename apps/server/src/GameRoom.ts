@@ -150,6 +150,10 @@ export function parseMove(payload: unknown): Move | null {
       return { type: 'pass', reactions: m.reactions !== false };
     case 'skipReaction':
       return { type: 'skipReaction', rest: m.rest === true };
+    case 'resolveDiscovery':
+      return Number.isInteger(m.index) && (m.index as number) >= 0 && (m.index as number) < 64
+        ? { type: 'resolveDiscovery', index: m.index as number, keep: m.keep === true }
+        : null;
     case 'abandonSector': {
       const h = hexOf(m);
       return h ? { type: 'abandonSector', ...h } : null;
@@ -193,10 +197,10 @@ export function parseMove(payload: unknown): Move | null {
     }
     case 'build': {
       if (!Array.isArray(m.builds) || m.builds.length > 4) return null;
-      const builds: { ship: ShipType; q: number; r: number }[] = [];
+      const builds: { ship: ShipType | 'orbital' | 'monolith'; q: number; r: number }[] = [];
       for (const raw of m.builds as unknown[]) {
         const b = (raw ?? {}) as Record<string, unknown>;
-        const ship = shipTypeOf(b.ship);
+        const ship = b.ship === 'orbital' || b.ship === 'monolith' ? b.ship : shipTypeOf(b.ship);
         const h = hexOf(b);
         if (!ship || !h) return null;
         builds.push({ ship, ...h });

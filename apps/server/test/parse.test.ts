@@ -16,3 +16,12 @@ test('ship moves are parsed strictly', () => {
   assert.deepEqual(parseMove({ type: 'pass', reactions: false }), { type: 'pass', reactions: false });
   assert.deepEqual(parseMove({ type: 'skipReaction', rest: true }), { type: 'skipReaction', rest: true });
 });
+
+test('discovery and structure moves are parsed strictly', () => {
+  assert.deepEqual(parseMove({ type: 'resolveDiscovery', index: 0, keep: true }), { type: 'resolveDiscovery', index: 0, keep: true });
+  assert.deepEqual(parseMove({ type: 'resolveDiscovery', index: 2 }), { type: 'resolveDiscovery', index: 2, keep: false });
+  assert.equal(parseMove({ type: 'resolveDiscovery', index: -1 }), null);
+  assert.equal(parseMove({ type: 'resolveDiscovery', index: '1' }), null);
+  assert.deepEqual(parseMove({ type: 'build', builds: [{ ship: 'monolith', q: 1, r: 1 }] }), { type: 'build', builds: [{ ship: 'monolith', q: 1, r: 1 }] });
+  assert.equal(parseMove({ type: 'build', builds: [{ ship: 'castle', q: 1, r: 1 }] }), null);
+});

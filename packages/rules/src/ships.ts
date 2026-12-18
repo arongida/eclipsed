@@ -21,6 +21,8 @@ export interface ShipPart {
   cannon?: number;
   /** Tech needed before this part can go on a blueprint. */
   tech?: string;
+  /** Found on a discovery tile: one copy per tile found, no research needed. */
+  ancient?: true;
 }
 
 const P = (part: ShipPart) => part;
@@ -42,6 +44,11 @@ export const PARTS: Record<string, ShipPart> = Object.fromEntries(
     P({ id: 'composite', name: 'Composite Hull', energy: 0, hull: 2, tech: 'composite' }),
     P({ id: 'fusion', name: 'Fusion Core', energy: 6, tech: 'fusion' }),
     P({ id: 'warp-drive', name: 'Warp Drive', energy: -2, move: 2, initiative: 2, tech: 'warp-drive' }),
+    // Found on discovery tiles.
+    P({ id: 'axion', name: 'Axion Computer', energy: 0, computer: 3, ancient: true }),
+    P({ id: 'hypergrid', name: 'Hypergrid Core', energy: 11, ancient: true }),
+    P({ id: 'shard-hull', name: 'Shard Hull', energy: 0, hull: 3, ancient: true }),
+    P({ id: 'conifold', name: 'Conifold Field', energy: -2, shield: 3, ancient: true }),
   ].map((p) => [p.id, p]),
 );
 
@@ -110,7 +117,7 @@ export function blueprintStats(type: ShipType, blueprint: Blueprint): ShipStats 
 }
 
 /** Why a blueprint can't be used, or null if it's fine. */
-export function blueprintProblem(type: ShipType, blueprint: Blueprint, techs: readonly string[]): string | null {
+export function blueprintProblem(type: ShipType, blueprint: Blueprint, techs: readonly string[], ancientParts: readonly string[] = []): string | null {
   const c = SHIP_CLASSES[type];
   if (blueprint.length !== c.slots) return `${c.name} has ${c.slots} slots.`;
   for (const id of blueprint) {
@@ -118,10 +125,22 @@ export function blueprintProblem(type: ShipType, blueprint: Blueprint, techs: re
     const p = PARTS[id];
     if (!p) return 'Unknown ship part.';
     if (p.tech && !techs.includes(p.tech)) return `${p.name} needs research first.`;
+    if (p.ancient && !ancientParts.includes(p.id)) return `${p.name} has to be found on a discovery tile.`;
   }
   const s = blueprintStats(type, blueprint);
   if (s.energy < 0) return `${c.name} needs ${-s.energy} more energy: add a core or remove parts.`;
   if (s.move <= 0) return `${c.name} needs a drive.`;
+  return null;
+}
+
+/** Each ancient part can be fitted once per copy found, across all your designs. */
+export function ancientPartsProblem(blueprints: Blueprints, ancientParts: readonly string[]): string | null {
+  const used = new Map<string, number>();
+  for (const t of SHIP_TYPES) for (const id of blueprints[t]) if (id && PARTS[id]?.ancient) used.set(id, (used.get(id) ?? 0) + 1);
+  for (const [id, n] of used) {
+    const owned = ancientParts.filter((x) => x === id).length;
+    if (n > owned) return `You found ${owned} ${PARTS[id]!.name}${owned === 1 ? '' : 's'}: it fits on ${owned === 1 ? 'one design' : `${owned} designs`}.`;
+  }
   return null;
 }
 

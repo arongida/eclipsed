@@ -191,7 +191,7 @@ test('colonizing moves a cube, spends a colony ship and raises production', () =
   assert.ok(sec, 'found a planet to settle');
   const idx = sec.planets.findIndex((p) => !p.advanced && !p.cube);
   const planet = sec.planets[idx]!;
-  const cube = planet.type === 'wild' ? 'science' : planet.type;
+  const cube = planet.type === 'wild' || planet.type === 'orbital' ? 'science' : planet.type;
   const before = player(s, 'a');
   const prodBefore = production(before, cube);
   // Works even when it isn't your turn.
