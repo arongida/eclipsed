@@ -6,7 +6,8 @@
  */
 
 export const TECH_CATEGORIES = ['military', 'grid', 'nano'] as const;
-export type TechCategory = (typeof TECH_CATEGORIES)[number];
+/** Rare techs: one copy each, a fixed price, and no track (so no discount and no track VP). */
+export type TechCategory = (typeof TECH_CATEGORIES)[number] | 'rare';
 
 export interface Tech {
   id: string;
@@ -37,6 +38,13 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
     T({ id: 'orbital-yards', name: 'Orbital Yards', category: 'nano', cost: 5, minCost: 3, text: 'Ships cost 1 material less to build.' }),
     T({ id: 'orbital-tech', name: 'Orbitals', category: 'grid', cost: 6, minCost: 4, text: 'Build Orbitals (4 materials): one more population square for money or science.' }),
     T({ id: 'monolith-tech', name: 'Monoliths', category: 'nano', cost: 10, minCost: 6, text: 'Build Monoliths (10 materials): 3 VP each at the end.' }),
+    // Rare techs: one of each in the bag.
+    T({ id: 'phase-cloak', name: 'Phase Cloak', category: 'rare', cost: 7, minCost: 7, text: 'Enemy ships never pin yours.' }),
+    T({ id: 'neutron-bombs', name: 'Neutron Bombs', category: 'rare', cost: 6, minCost: 6, text: 'Your ships wipe out all enemy population in a sector they hold alone.' }),
+    T({ id: 'quantum-grid', name: 'Quantum Grid', category: 'rare', cost: 8, minCost: 8, text: '2 more influence discs.' }),
+    T({ id: 'metasynthesis', name: 'Metasynthesis', category: 'rare', cost: 9, minCost: 9, text: 'Settle advanced planets of every kind.' }),
+    T({ id: 'sentient-hull', name: 'Sentient Hull', category: 'rare', cost: 7, minCost: 7, text: 'Ship part: +1 hull and +1 to hit, no energy.' }),
+    T({ id: 'xeno-archive', name: 'Xeno Archive', category: 'rare', cost: 6, minCost: 6, text: 'Draw a discovery tile at once.' }),
   ].map((t) => [t.id, t]),
 );
 
@@ -57,6 +65,7 @@ export const ADVANCED_PLANET_TECH = { money: 'advanced-economy', science: 'advan
 export function techCost(techId: string, owned: readonly string[]): number {
   const t = TECHS[techId];
   if (!t) return Infinity;
+  if (t.category === 'rare') return t.cost;
   const inCategory = owned.filter((id) => TECHS[id]?.category === t.category).length;
   const discount = TECH_DISCOUNT[Math.min(inCategory, TECH_DISCOUNT.length - 1)] ?? 0;
   return Math.max(t.minCost, t.cost - discount);
@@ -71,6 +80,8 @@ export function techVp(owned: readonly string[]): number {
   return vp;
 }
 
+export const RARE_TECHS = Object.values(TECHS).filter((t) => t.category === 'rare').map((t) => t.id);
+
 export function allTechTiles(): string[] {
-  return Object.keys(TECHS).flatMap((id) => Array.from({ length: TECH_COPIES }, () => id));
+  return Object.keys(TECHS).flatMap((id) => Array.from({ length: TECHS[id]!.category === 'rare' ? 1 : TECH_COPIES }, () => id));
 }

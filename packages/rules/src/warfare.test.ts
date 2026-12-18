@@ -266,7 +266,7 @@ test('games from step 3 are upgraded with ships and a market', () => {
   for (const k of ['ships', 'nextShipId', 'techMarket', 'techBag', 'reputationBag', 'battles']) delete old[k];
   for (const p of old.players as Record<string, unknown>[]) for (const k of ['techs', 'blueprints', 'reputation']) delete p[k];
   const up = upgradeState(old)!;
-  assert.equal(up.schemaVersion, 7);
+  assert.equal(up.schemaVersion, 8);
   assert.deepEqual(up.players[0]!.discoveries, []);
   assert.ok(up.techMarket.length > 0);
   assert.ok(up.ships.some((x) => x.owner === 'gcds'));

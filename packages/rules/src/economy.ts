@@ -29,9 +29,14 @@ export function production(player: Player, resource: Resource): number {
   return PRODUCTION[Math.min(placed, PRODUCTION.length - 1)] ?? 0;
 }
 
+/** Influence discs a player has in all: their species' count, plus 2 with Quantum Grid. */
+export function totalDiscs(player: Pick<Player, 'techs'> & Partial<Pick<Player, 'species'>>): number {
+  return speciesOf(player).discs + ((player.techs ?? []).includes('quantum-grid') ? 2 : 0);
+}
+
 export function upkeep(player: Player): number {
   // Species with fewer discs simply have fewer to put to work; the costs are the same.
-  const off = speciesOf(player).discs - player.discsOnTrack;
+  const off = totalDiscs(player) - player.discsOnTrack;
   return UPKEEP[Math.min(Math.max(off, 0), UPKEEP.length - 1)] ?? 0;
 }
 

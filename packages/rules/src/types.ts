@@ -3,7 +3,7 @@ import type { SpeciesId } from './species.js';
 import type { Blueprints, NpcKind, ShipType } from './ships.js';
 
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -58,6 +58,22 @@ export interface Player {
   discoveries: FoundDiscovery[];
   /** One-of-a-kind ship parts from discoveries, usable on blueprints without research. */
   ancientParts: string[];
+  /** Ambassadors received from other players: one VP each; each takes a reputation slot. */
+  ambassadors: Ambassador[];
+}
+
+export interface Ambassador {
+  /** Who sent it. */
+  from: string;
+  /** The population cube the sender took off their own track to send it. */
+  cube: Resource;
+}
+
+export interface DiplomacyProposal {
+  from: string;
+  to: string;
+  /** The cube the proposer will send. */
+  cube: Resource;
 }
 
 export interface FoundDiscovery {
@@ -162,7 +178,7 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 7;
+  schemaVersion: 8;
   id: string;
   /** Number of moves applied. Used for optimistic saving. */
   version: number;
@@ -199,6 +215,11 @@ export interface GameState {
   discoveryBag: string[];
   /** Battles fought in the last combat phase, for replays. */
   battles: BattleReport[];
+  /** Diplomacy: chosen by the host in the lobby (null = the default, on with 4 players). */
+  diplomacy: boolean | null;
+  proposals: DiplomacyProposal[];
+  /** Who broke diplomatic relations last: -2 VP and no new relations. */
+  traitor: string | null;
   /** SECRET: seed for the deterministic random number generator. */
   rngSeed: number;
   log: LogEntry[];
@@ -223,6 +244,9 @@ export interface InfluenceStep {
 export type Move =
   | { type: 'join'; name: string }
   | { type: 'chooseSpecies'; species: SpeciesId }
+  | { type: 'setDiplomacy'; on: boolean }
+  | { type: 'proposeDiplomacy'; to: string; cube: Resource }
+  | { type: 'answerDiplomacy'; from: string; accept: boolean; cube?: Resource }
   | { type: 'start' }
   | { type: 'explore'; q: number; r: number }
   | { type: 'placeSector'; rotation: number; takeControl: boolean }

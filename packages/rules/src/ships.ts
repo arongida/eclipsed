@@ -44,6 +44,7 @@ export const PARTS: Record<string, ShipPart> = Object.fromEntries(
     P({ id: 'composite', name: 'Composite Hull', energy: 0, hull: 2, tech: 'composite' }),
     P({ id: 'fusion', name: 'Fusion Core', energy: 6, tech: 'fusion' }),
     P({ id: 'warp-drive', name: 'Warp Drive', energy: -2, move: 2, initiative: 2, tech: 'warp-drive' }),
+    P({ id: 'sentient-hull', name: 'Sentient Hull', energy: 0, hull: 1, computer: 1, tech: 'sentient-hull' }),
     // Found on discovery tiles.
     P({ id: 'axion', name: 'Axion Computer', energy: 0, computer: 3, ancient: true }),
     P({ id: 'hypergrid', name: 'Hypergrid Core', energy: 11, ancient: true }),

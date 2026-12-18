@@ -140,3 +140,18 @@ test('upkeep: everyone who is short gets pinged, privately only while away', asy
   assert.deepEqual(sent.discord[0]!.mentions, ['111111111111111111']);
   assert.deepEqual(sent.email, ['bob@example.com: Eclipsed: upkeep is waiting for you']);
 });
+
+test('diplomacy: the player offered relations is pinged, privately only while away', async () => {
+  const { store, notifier, sent } = await setup();
+  const game = startedGame();
+  await store.saveGameSettings({ gameId: game.id, discordWebhookUrl: WEBHOOK });
+  await store.saveContact({ playerId: 'bob', email: 'bob@example.com', discordUserId: '222222222222222222', push: [] });
+
+  await notifier.notify({ kind: 'diplomacy', game, from: 'alice', to: 'bob', online: new Set(['alice']) });
+  assert.equal(sent.discord.length, 1);
+  assert.match(sent.discord[0]!.content, /^<@222222222222222222>, Alice offers diplomatic relations/);
+  assert.deepEqual(sent.email, ['bob@example.com: Eclipsed: an offer of diplomatic relations']);
+
+  await notifier.notify({ kind: 'diplomacy', game, from: 'alice', to: 'bob', online: new Set(['bob']) });
+  assert.equal(sent.email.length, 1, 'no email while Bob is online');
+});

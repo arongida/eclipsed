@@ -39,7 +39,9 @@
       .dialog .status { min-height: 18px; margin-top: 14px; font-size: 13px; color: #ff8a80; }
       .dialog .card { width: min(880px, 96vw); background: linear-gradient(180deg, #111a2f, #0b1120); box-shadow: 0 20px 60px #000a, inset 0 1px 0 #ffffff10; animation: pop 0.18s ease-out; }
       @keyframes pop { from { transform: translateY(8px) scale(0.98); opacity: 0; } to { transform: none; opacity: 1; } }
-      .tech-cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 12px; }
+      .tech-cols { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 12px; }
+      #research-dialog .card { width: min(1100px, 97vw); }
+      .track.rare { display: block; font-size: 11px; color: #e8c547; padding: 6px 0 2px; }
       .tech-col { --cat: #888; border-top: 3px solid var(--cat); border-radius: 10px; background: color-mix(in srgb, var(--cat) 7%, #0b1120); padding: 10px; }
       .tech-col h3 { margin: 0 0 8px; font-size: 15px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--cat); display: flex; gap: 8px; align-items: center; }
       .tech-col .mark { font-size: 18px; }
@@ -104,6 +106,7 @@
       .species ul { margin: 0; padding-left: 18px; font-size: 13px; }
       .species li { margin: 2px 0; }
       .species .who { margin-top: 8px; font-size: 12px; color: var(--sp); font-weight: 600; }
+      @media (max-width: 900px) { .tech-cols { grid-template-columns: repeat(2, 1fr); } }
       @media (max-width: 760px) { .tech-cols, #upgrade-blueprints { grid-template-columns: 1fr; } }
     </style>
   </head>

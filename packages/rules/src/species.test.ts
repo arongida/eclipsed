@@ -146,6 +146,18 @@ test('games from step 6 load with everyone a Terran', () => {
   s.schemaVersion = 6;
   for (const p of s.players as Record<string, unknown>[]) delete p.species;
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 7);
+  assert.equal(up.schemaVersion, 8);
   assert.ok(up.players.every((p) => p.species === 'terran'));
+});
+
+test('Draco ships move past and leave Ancients freely', () => {
+  let s = game('draco');
+  const h = home(s, 'a');
+  const sec = addSector(s, h.q - 1, h.r);
+  s.ships.push({ id: 'x1', owner: 'ancient', type: null, q: sec.q, r: sec.r });
+  s.ships.push({ id: 'x2', owner: 'ancient', type: null, q: sec.q, r: sec.r });
+  s.ships.push({ id: 'd1', owner: 'a', type: 'interceptor', q: sec.q, r: sec.r });
+  // Not pinned by the two Ancients: it can go home.
+  s = must(s, 'a', { type: 'move', moves: [{ shipId: 'd1', path: [{ q: h.q, r: h.r }] }] });
+  assert.deepEqual({ q: s.ships.find((x) => x.id === 'd1')!.q }, { q: h.q });
 });

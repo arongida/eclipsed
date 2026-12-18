@@ -37,6 +37,7 @@ export const CATEGORY_STYLE: Record<TechCategory, { color: string; mark: string;
   military: { color: '#e5605a', mark: '✦', label: 'Military' },
   grid: { color: '#5fc46a', mark: '⬢', label: 'Grid' },
   nano: { color: '#5aa8e8', mark: '◈', label: 'Nano' },
+  rare: { color: '#e8c547', mark: '★', label: 'Rare' },
 };
 
 /** What a part does, as a short role (for colour) and a few badges. */
@@ -109,7 +110,7 @@ export class ResearchDialog extends Dialog {
     cols.replaceChildren();
     const counts = new Map<string, number>();
     for (const id of v.techMarket) counts.set(id, (counts.get(id) ?? 0) + 1);
-    for (const cat of TECH_CATEGORIES) {
+    for (const cat of [...TECH_CATEGORIES, 'rare'] as const) {
       const style = CATEGORY_STYLE[cat];
       const owned = me.techs.filter((id) => TECHS[id]?.category === cat);
       const col = el('div', { className: 'tech-col' });
@@ -118,8 +119,10 @@ export class ResearchDialog extends Dialog {
 
       // Your track in this branch: filled slots are techs you own; empty slots show the
       // discount the next tech gets, and the VP a long track is worth at the end.
-      const track = el('div', { className: 'track' });
-      for (let i = 0; i < TECH_TRACK_VP.length - 1; i++) {
+      // Rare techs have no track: one of each, at a fixed price.
+      const track = el('div', { className: cat === 'rare' ? 'track rare' : 'track' });
+      if (cat === 'rare') track.append(el('div', { className: 'note' }, ['One of each · fixed price · no track']));
+      for (let i = 0; i < (cat === 'rare' ? 0 : TECH_TRACK_VP.length - 1); i++) {
         const filled = i < owned.length;
         const slot = el('div', { className: `slot${filled ? ' filled' : ''}${i === owned.length ? ' next' : ''}`, title: filled ? TECHS[owned[i]!]!.name : `Next tech here costs ${TECH_DISCOUNT[Math.min(i, TECH_DISCOUNT.length - 1)]} less` });
         const off = TECH_DISCOUNT[Math.min(i, TECH_DISCOUNT.length - 1)] ?? 0;

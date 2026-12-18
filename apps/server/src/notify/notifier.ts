@@ -7,7 +7,8 @@ export type GameEvent =
   | { kind: 'turn'; game: GameState; playerId: string; online: ReadonlySet<string> }
   | { kind: 'gameOver'; game: GameState; online: ReadonlySet<string> }
   /** These players can't pay upkeep and the round is waiting for them. */
-  | { kind: 'upkeep'; game: GameState; playerIds: string[]; online: ReadonlySet<string> };
+  | { kind: 'upkeep'; game: GameState; playerIds: string[]; online: ReadonlySet<string> }
+  | { kind: 'diplomacy'; game: GameState; from: string; to: string; online: ReadonlySet<string> };
 
 export interface Notifier {
   /** Never throws: a failed notification must not break the game. */
@@ -94,6 +95,27 @@ export function createNotifier(opts: NotifierOptions): Notifier {
               ? `You may react in round ${game.round} of 8: Upgrade, Build or Move once, or skip.`
               : `It's your turn in round ${game.round} of 8.`;
             jobs.push(sendPrivate(player, contact, 'Your turn in Eclipsed', body, url));
+          }
+          await Promise.all(jobs);
+          return;
+        }
+
+        if (event.kind === 'diplomacy') {
+          const from = game.players.find((p) => p.id === event.from);
+          const to = game.players.find((p) => p.id === event.to);
+          if (!from || !to) return;
+          const contact = await opts.store.getContact(to.id);
+          const mention = contact?.discordUserId ? `<@${contact.discordUserId}>` : `**${plain(to.name)}**`;
+          const jobs: Promise<void>[] = [];
+          if (webhook) {
+            jobs.push(
+              attempt('Discord diplomacy post', () =>
+                opts.discord!.post(webhook, `${mention}, ${plain(from.name)} offers diplomatic relations. Accept or decline any time.\n${url}`, contact?.discordUserId ? [contact.discordUserId] : []),
+              ),
+            );
+          }
+          if (!event.online.has(to.id)) {
+            jobs.push(sendPrivate(to, contact, 'Eclipsed: an offer of diplomatic relations', `${from.name} offers to exchange ambassadors. Accept or decline any time.`, url));
           }
           await Promise.all(jobs);
           return;

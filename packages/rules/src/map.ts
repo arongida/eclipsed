@@ -3,7 +3,7 @@ import { rotatedWormholes } from './tiles.js';
 import { speciesOf } from './species.js';
 import { MAP_RADIUS, type GameState, type Player, type Ring, type Sector, type Ship } from './types.js';
 
-type Board = Pick<GameState, 'sectors'> & { ships?: Ship[]; players?: Pick<Player, 'id' | 'species'>[] };
+type Board = Pick<GameState, 'sectors'> & { ships?: Ship[]; players?: (Pick<Player, 'id' | 'species'> & Partial<Pick<Player, 'techs'>>)[] };
 
 /** Two sides that won't fight: the same owner, or Ancients and a species allied with them. */
 export function friendly(board: { players?: Pick<Player, 'id' | 'species'>[] }, a: string, b: string): boolean {
@@ -63,6 +63,8 @@ export function hostileShipsAt(board: Board, h: Hex, playerId: string): Ship[] {
  */
 export function unpinnedCount(board: Board, h: Hex, playerId: string): number {
   const mine = shipsAt(board, h).filter((s) => s.owner === playerId).length;
+  // Phase Cloak: nobody can pin you.
+  if (board.players?.find((p) => p.id === playerId)?.techs?.includes('phase-cloak')) return mine;
   return Math.max(0, mine - hostileShipsAt(board, h, playerId).length);
 }
 

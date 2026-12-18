@@ -14,6 +14,7 @@ import {
   connectedNeighbors,
   explorableZones,
   friendly,
+  wormholeConnected,
   hostileShipsAt,
   influenceTargets,
   ringOf,
@@ -26,7 +27,7 @@ import { DISCOVERIES, DISCOVERY_VP, MONOLITH_VP, STRUCTURES, allDiscoveryTiles, 
 import { shuffle } from './rng.js';
 import { SPECIES, isSpecies, speciesOf, type Activations, type SpeciesId } from './species.js';
 import { SHIP_CLASSES, SHIP_TYPES, STARTING_BLUEPRINTS, ancientPartsProblem, blueprintProblem, type Blueprints, type ShipType } from './ships.js';
-import { ADVANCED_PLANET_TECH, TECHS, TECH_ROUND_DRAW, TECH_START_DRAW, allTechTiles, techCost, techVp } from './tech.js';
+import { ADVANCED_PLANET_TECH, RARE_TECHS, TECHS, TECH_ROUND_DRAW, TECH_START_DRAW, allTechTiles, techCost, techVp } from './tech.js';
 import { RING_TILE_IDS, rotatedWormholes, tile } from './tiles.js';
 import {
   MAX_PLAYERS,
@@ -76,6 +77,9 @@ export function createGame(id: string, seed: number, now = new Date().toISOStrin
     discoveryTiles: {},
     discoveryBag: [],
     battles: [],
+    diplomacy: null,
+    proposals: [],
+    traitor: null,
     rngSeed: seed >>> 0,
     log: [],
     winnerIds: [],
@@ -118,8 +122,20 @@ export function upgradeState(saved: unknown): GameState | null {
   if (s?.schemaVersion === 6) {
     // v7 added species. Everyone in a running game plays the standard one.
     const g = s as unknown as GameState;
-    g.schemaVersion = 7;
+    (g as { schemaVersion: number }).schemaVersion = 7;
     for (const p of g.players) p.species = 'terran';
+  }
+  if (s?.schemaVersion === 7) {
+    // v8 added diplomacy and rare techs (shuffled into the bag of a running game).
+    const g = s as unknown as GameState;
+    g.schemaVersion = 8;
+    for (const p of g.players) p.ambassadors = [];
+    Object.assign(g, { diplomacy: g.status === 'lobby' ? null : false, proposals: [], traitor: null });
+    if (g.status !== 'lobby') {
+      const bag = shuffle([...g.techBag, ...RARE_TECHS], g.rngSeed);
+      g.techBag = bag.items;
+      g.rngSeed = bag.seed;
+    }
     return g;
   }
   return null;
@@ -148,7 +164,7 @@ export function activePlayer(state: Pick<GameState, 'players' | 'activeSeat' | '
 }
 
 /** VP from sectors, reputation and tech tracks. In a view, others' hidden reputation counts as 0. */
-export function scores(state: Pick<GameState, 'players' | 'sectors'>): Record<string, number> {
+export function scores(state: Pick<GameState, 'players' | 'sectors'> & Partial<Pick<GameState, 'traitor'>>): Record<string, number> {
   const b = scoreBreakdown(state);
   return Object.fromEntries(Object.entries(b).map(([id, x]) => [id, x.total]));
 }
@@ -181,10 +197,15 @@ export interface ScoreLine {
   techs: number;
   discoveries: number;
   monoliths: number;
+  /** +1 per ambassador received, −2 for the traitor. */
+  diplomacy: number;
   total: number;
 }
 
-export function scoreBreakdown(state: Pick<GameState, 'players' | 'sectors'>): Record<string, ScoreLine> {
+export const AMBASSADOR_VP = 1;
+export const TRAITOR_VP = -2;
+
+export function scoreBreakdown(state: Pick<GameState, 'players' | 'sectors'> & Partial<Pick<GameState, 'traitor'>>): Record<string, ScoreLine> {
   const out: Record<string, ScoreLine> = {};
   for (const p of state.players) {
     const sectors = state.sectors.filter((x) => x.owner === p.id).reduce((a, x) => a + x.vp, 0);
@@ -192,7 +213,8 @@ export function scoreBreakdown(state: Pick<GameState, 'players' | 'sectors'>): R
     const techs = techVp(p.techs ?? []);
     const discoveries = discoveryVp(p);
     const monoliths = monolithVp(state, p.id);
-    out[p.id] = { sectors, reputation, techs, discoveries, monoliths, total: sectors + reputation + techs + discoveries + monoliths };
+    const diplomacy = (p.ambassadors ?? []).length * AMBASSADOR_VP + (state.traitor === p.id ? TRAITOR_VP : 0);
+    out[p.id] = { sectors, reputation, techs, discoveries, monoliths, diplomacy, total: sectors + reputation + techs + discoveries + monoliths + diplomacy };
   }
   return out;
 }
@@ -214,6 +236,12 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
   switch (move.type) {
     case 'chooseSpecies':
       return chooseSpecies(s, playerId, move.species);
+    case 'setDiplomacy':
+      return setDiplomacy(s, playerId, move.on === true);
+    case 'proposeDiplomacy':
+      return proposeDiplomacy(s, playerId, move.to, move.cube);
+    case 'answerDiplomacy':
+      return answerDiplomacy(s, playerId, move.from, move.accept === true, move.cube);
     case 'join':
       return join(s, playerId, move.name);
     case 'start':
@@ -277,6 +305,7 @@ function join(s: GameState, playerId: string, rawName: string): string | null {
     reputation: [],
     discoveries: [],
     ancientParts: [],
+    ambassadors: [],
   });
   if (!s.hostId) s.hostId = playerId;
   s.log.push({ round: 0, text: `${name} joined.` });
@@ -402,6 +431,10 @@ function start(s: GameState, playerId: string): string | null {
     center.discovery = true;
     s.discoveryTiles['0,0'] = prize;
   }
+  // Diplomacy needs at least 3 players; by default it is on with 4, as in the board game.
+  s.diplomacy = s.players.length >= 3 && (s.diplomacy ?? s.players.length >= 4);
+  s.proposals = [];
+  s.traitor = null;
   s.status = 'playing';
   s.phase = 'actions';
   s.upkeepPending = [];
@@ -612,7 +645,7 @@ function colonize(s: GameState, playerId: string, at: Hex, planetIndex: number, 
   if (planet.type === 'orbital') {
     if (cube === 'materials') return 'Orbitals hold money or science cubes.';
   } else {
-    if (planet.advanced && !speciesOf(me).advancedWithoutTech) {
+    if (planet.advanced && !speciesOf(me).advancedWithoutTech && !me.techs.includes('metasynthesis')) {
       const needed = ADVANCED_PLANET_TECH[planet.type === 'wild' ? cube : planet.type];
       if (!me.techs.includes(needed)) return `Advanced planets need ${TECHS[needed]?.name ?? 'a tech'} first.`;
     }
@@ -685,6 +718,7 @@ function research(s: GameState, playerId: string, techId: string, also?: string)
   me.techs = owned;
   s.techMarket = market;
   s.log.push({ round: s.round, text: `${me.name} researched ${bought.join(' and ')} science.` });
+  for (const id of ids) applyInstantTech(s, me, id);
   advanceTurn(s);
   return null;
 }
@@ -778,7 +812,7 @@ function moveShips(s: GameState, playerId: string, moves: { shipId: string; path
   if (!Array.isArray(moves) || moves.length === 0) return 'Choose a ship to move.';
   if (moves.length > limit) return `${me.passed ? 'A reaction' : 'Move'} makes at most ${limit} move${limit === 1 ? '' : 's'}.`;
   const work = structuredClone(s.ships);
-  const board = { sectors: s.sectors, ships: work };
+  const board = { sectors: s.sectors, ships: work, players: s.players };
   for (const m of moves) {
     const ship = work.find((x) => x.id === m.shipId);
     if (!ship || ship.owner !== playerId) return 'You can only move your own ships.';
@@ -801,6 +835,16 @@ function moveShips(s: GameState, playerId: string, moves: { shipId: string; path
   if (err) return err;
   s.ships = work;
   s.log.push({ round: s.round, text: `${me.name} ${me.passed ? 'reacted: ' : ''}moved ${moves.length === 1 ? 'a ship' : `${moves.length} ships`}.` });
+  // Moving into a partner's sector, or next to their ships, is an act of aggression.
+  for (const m of moves) {
+    const end = m.path[m.path.length - 1]!;
+    const sector = sectorAt(s, end);
+    for (const other of s.players) {
+      if (other.id === playerId || !inRelations(me, other)) continue;
+      const theirs = sector?.owner === other.id || s.ships.some((x) => x.owner === other.id && x.q === end.q && x.r === end.r);
+      if (theirs) breakRelations(s, me, other);
+    }
+  }
   advanceTurn(s);
   return null;
 }
@@ -937,6 +981,109 @@ function finish(s: GameState): void {
   const names = s.players.filter((p) => s.winnerIds.includes(p.id)).map((p) => p.name);
   const tieNote = tied.length > 1 ? ` (tie on VP, broken by resources left)` : '';
   s.log.push({ round: s.round, text: `Game over. Winner: ${names.join(' and ')} with ${best} VP${tieNote}.` });
+}
+
+/** Rare techs that do something the moment they are researched. */
+function applyInstantTech(s: GameState, me: Player, id: string): void {
+  if (id === 'quantum-grid') me.discsOnTrack += 2;
+  if (id === 'xeno-archive') {
+    const found = s.discoveryBag.shift();
+    const home = s.sectors.find((x) => x.kind === 'home' && x.owner === me.id) ?? s.sectors[0]!;
+    if (found) {
+      me.discoveries.push({ id: found, status: 'new', q: home.q, r: home.r });
+      s.log.push({ round: s.round, text: `${me.name} found a discovery in the Xeno Archive.` });
+    }
+  }
+}
+
+// ---- Diplomacy ---------------------------------------------------------------------------
+
+function setDiplomacy(s: GameState, playerId: string, on: boolean): string | null {
+  if (s.status !== 'lobby') return 'Diplomacy is set in the lobby.';
+  if (s.hostId !== playerId) return 'Only the host can change that.';
+  s.diplomacy = on;
+  return null;
+}
+
+export function inRelations(a: Pick<Player, 'id' | 'ambassadors'>, b: Pick<Player, 'id' | 'ambassadors'>): boolean {
+  return (a.ambassadors ?? []).some((x) => x.from === b.id) || (b.ambassadors ?? []).some((x) => x.from === a.id);
+}
+
+function freeSlots(p: Player): number {
+  return speciesOf(p).reputationSlots - p.reputation.length - p.ambassadors.length;
+}
+
+/**
+ * Why `a` and `b` can't form diplomatic relations right now, or null if they can:
+ * their controlled sectors must touch through a wormhole connection, neither may have
+ * ships in the other's sectors or alongside the other's ships, and both need a free
+ * reputation slot. The traitor can't.
+ */
+export function diplomacyProblem(s: Pick<GameState, 'sectors' | 'ships' | 'diplomacy' | 'traitor' | 'status'>, a: Player, b: Player): string | null {
+  if (!s.diplomacy) return 'Diplomacy is off in this game.';
+  if (a.id === b.id) return 'Pick another player.';
+  if (inRelations(a, b)) return 'You already have relations.';
+  if (s.traitor === a.id || s.traitor === b.id) return `${s.traitor === a.id ? 'You hold' : `${b.name} holds`} the Traitor tile.`;
+  const mineA = s.sectors.filter((x) => x.owner === a.id);
+  const mineB = s.sectors.filter((x) => x.owner === b.id);
+  if (!mineA.some((x) => mineB.some((y) => wormholeConnected(x, y)))) return 'Your sectors must be connected by a wormhole.';
+  const intrudes = (p: Player, q: Player) =>
+    s.ships.some((x) => x.owner === p.id && (s.sectors.some((y) => y.owner === q.id && y.q === x.q && y.r === x.r) || s.ships.some((z) => z.owner === q.id && z.q === x.q && z.r === x.r)));
+  if (intrudes(a, b) || intrudes(b, a)) return 'Ships are in each other\'s space.';
+  if (freeSlots(a) <= 0 || freeSlots(b) <= 0) return `${freeSlots(a) <= 0 ? 'You have' : `${b.name} has`} no free reputation slot.`;
+  return null;
+}
+
+/** On your turn, offer relations to a neighbour. Free: it doesn't use your action. */
+function proposeDiplomacy(s: GameState, playerId: string, to: string, cube: Resource): string | null {
+  const me = requireAction(s, playerId);
+  if (typeof me === 'string') return me;
+  const other = findPlayer(s, to);
+  if (!other) return 'No such player.';
+  const problem = diplomacyProblem(s, me, other);
+  if (problem) return problem;
+  if (!RESOURCES.includes(cube) || me.populationOnTrack[cube] <= 0) return 'Pick a population track with a cube to send.';
+  if (s.proposals.some((x) => (x.from === me.id && x.to === to) || (x.from === to && x.to === me.id))) return 'There is already an offer between you.';
+  s.proposals.push({ from: me.id, to, cube });
+  s.log.push({ round: s.round, text: `${me.name} offered diplomatic relations to ${other.name}.` });
+  return null;
+}
+
+/** Answer an offer any time; accepting sends your own ambassador back. */
+function answerDiplomacy(s: GameState, playerId: string, from: string, accept: boolean, cube?: Resource): string | null {
+  if (s.status !== 'playing') return 'The game is not running.';
+  const me = findPlayer(s, playerId);
+  const other = findPlayer(s, from);
+  const i = s.proposals.findIndex((x) => x.from === from && x.to === playerId);
+  if (!me || !other || i < 0) return 'No such offer.';
+  const offer = s.proposals[i]!;
+  if (!accept) {
+    s.proposals.splice(i, 1);
+    s.log.push({ round: s.round, text: `${me.name} declined ${other.name}'s offer of relations.` });
+    return null;
+  }
+  if (!cube || !RESOURCES.includes(cube) || me.populationOnTrack[cube] <= 0) return 'Pick a population track with a cube to send.';
+  const problem = diplomacyProblem(s, me, other);
+  if (problem) return problem;
+  if (other.populationOnTrack[offer.cube] <= 0) return `${other.name} has no ${offer.cube} cube left to send.`;
+  s.proposals.splice(i, 1);
+  other.populationOnTrack[offer.cube] -= 1;
+  me.ambassadors.push({ from: other.id, cube: offer.cube });
+  me.populationOnTrack[cube] -= 1;
+  other.ambassadors.push({ from: me.id, cube });
+  s.log.push({ round: s.round, text: `${me.name} and ${other.name} exchanged ambassadors.` });
+  return null;
+}
+
+/** Ambassadors go home (their cubes back to the senders' tracks); the aggressor becomes the traitor. */
+function breakRelations(s: GameState, aggressor: Player, victim: Player): void {
+  for (const [holder, sender] of [[aggressor, victim], [victim, aggressor]] as const) {
+    for (const amb of holder.ambassadors.filter((x) => x.from === sender.id)) sender.populationOnTrack[amb.cube] += 1;
+    holder.ambassadors = holder.ambassadors.filter((x) => x.from !== sender.id);
+  }
+  s.traitor = aggressor.id;
+  s.proposals = s.proposals.filter((x) => x.from !== aggressor.id && x.to !== aggressor.id);
+  s.log.push({ round: s.round, text: `${aggressor.name} broke relations with ${victim.name} and is now the traitor (−2 VP).` });
 }
 
 // ---- Discoveries and structures -------------------------------------------------------

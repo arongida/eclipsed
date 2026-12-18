@@ -35,7 +35,9 @@ All their numbers live in `packages/rules/src/species.ts`.
 - **Upkeep, after combat:** upkeep is paid from money production plus storage. Anyone who can't pay chooses how to cover it: trade science or materials 3:1 into money, and/or give up sectors of their choice (click them on the map). All short players do this at the same time, and the round waits until nobody is short; players who can pay don't have to do anything. Short players are pinged on Discord, email or push. Then science and materials come in, discs on actions come back and colony ships are readied.
 - **Guardians:** Ancients and Guardians start on some explored sectors, and a Center Defense ship guards the Galactic Center. You can't take those sectors until you beat them.
 - **Discoveries:** some sectors hide a face-down discovery tile (marked with a gold hex). Exploring an unguarded one hands it to the explorer at once; under guards (always the case for guarded sectors and the Galactic Center) it goes, after combat, to whoever holds the sector once the guards are gone. Each tile is either **used** for its reward (a resource cache, a free tech from the market, a derelict Cruiser, a one-off ancient ship part, an Orbital or a Monolith) or **kept** face down for 2 VP. You decide any time; tiles never decided on count as kept. What a kept tile was stays secret.
-- **Scoring:** after round 8: the VP of the sectors you control, your reputation tiles, 4+ techs in one category, kept discoveries and Monoliths in your sectors. A tie goes to whoever has the most resources left.
+- **Rare techs:** one copy each in the tech bag, at a fixed price and on no track: Phase Cloak (enemy ships never pin yours), Neutron Bombs (lone armed ships wipe out a sector's population), Quantum Grid (2 more influence discs), Metasynthesis (settle every kind of advanced planet), Sentient Hull (a ship part: +1 hull, +1 to hit) and Xeno Archive (draw a discovery at once).
+- **Diplomacy (3+ players):** on by default with 4 players, as in the board game; the host can turn it on for 3 or off in the lobby. On your turn, for free, offer relations to a player whose controlled sector touches yours through a wormhole, if neither of you has ships in the other's space and both have a free reputation slot. They accept or decline whenever they like (they get pinged). Accepting swaps ambassadors: each side sends a population cube off its own track (so both produce more), and each ambassador is worth 1 VP but takes a reputation slot. Moving ships into a partner's sector or onto their ships breaks relations: the cubes go home and the aggressor takes the Traitor tile (−2 VP, no new relations).
+- **Scoring:** after round 8: the VP of the sectors you control, your reputation tiles, 4+ techs in one category, kept discoveries, Monoliths in your sectors and ambassadors received, minus 2 for the traitor. A tie goes to whoever has the most resources left.
 
 ## Art
 
@@ -66,8 +68,8 @@ Open **Notifications** in the game's side panel.
 
 | Channel | Who sets it up | When it fires |
 |---|---|---|
-| **Discord** | The host pastes a channel webhook URL for the game. Each player can add their Discord user ID to be @mentioned. | Every turn and at game over, in that channel. |
-| **Email** | Each player adds their address. | Your turn / game over, only while you don't have the game open. |
+| **Discord** | The host pastes a channel webhook URL for the game. Each player can add their Discord user ID to be @mentioned. | Every turn (and reaction turn), upkeep you have to settle, offers of diplomatic relations, and game over, in that channel. |
+| **Email** | Each player adds their address. | The same events, only while you don't have the game open. |
 | **Browser push** | Each player clicks "Turn on for this browser" (once per device). | Same as email. Works with every tab closed. |
 
 Discord works out of the box. Email and push switch on when the server has these settings:
@@ -139,6 +141,8 @@ Keep the app on **one machine** (`--ha=false`). Colyseus keeps open rooms in mem
 3. **Galaxy & economy:** ringed sector stacks, wormholes, influence discs, upkeep, population tracks, colony ships, trade. ✅
 4. **Ships & combat:** research, blueprints, build/move, combat on the server with an animated replay, Ancients and Guardians, reputation. ✅
 5. **Full round loop:** reactions, first-pass bonus, upkeep and cleanup, final scores with tiebreak. ✅
-6. **Depth & polish:** pixel art ✅, discoveries, Orbitals and Monoliths ✅, animated board feedback ✅, species ✅; next diplomacy and rare techs.
+6. **Depth & polish:** pixel art ✅, discoveries, Orbitals and Monoliths ✅, animated board feedback ✅, species ✅, rare techs ✅, diplomacy ✅.
+
+Ideas after that: player choices after combat (retreat, damage assignment, which sector to claim), more species and rare techs, a game history view.
 
 *Eclipse* is a board game by Lautapelit.fi. This is an unofficial fan project and uses none of its art or text.

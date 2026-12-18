@@ -15,6 +15,9 @@ import {
   ROUNDS,
   SPECIES,
   activationsFor,
+  diplomacyProblem,
+  inRelations,
+  totalDiscs,
   speciesOf,
   tradeRate,
   SHIP_CLASSES,
@@ -98,6 +101,8 @@ export class GameScene extends Phaser.Scene {
   private upgradeDialog!: UpgradeDialog;
   private speciesDialog!: SpeciesDialog;
   private seenBattles = '';
+  /** Player we're choosing a cube to offer relations to. */
+  private offerTo: string | null = null;
   /** Screen positions of things that move, recorded while drawing, so changes can be animated. */
   private anchors: Anchors = emptyAnchors();
   private fx!: Phaser.GameObjects.Container;
@@ -552,7 +557,7 @@ export class GameScene extends Phaser.Scene {
       this.board.add(g);
 
       const techOk = (cube: keyof typeof ADVANCED_PLANET_TECH) => !!me && me.techs.includes(ADVANCED_PLANET_TECH[cube]);
-      const advancedOk = !planet.advanced || planet.type === 'orbital' || (!!me && speciesOf(me).advancedWithoutTech) || (planet.type === 'wild' ? RESOURCES.some(techOk) : techOk(planet.type));
+      const advancedOk = !planet.advanced || planet.type === 'orbital' || (!!me && (speciesOf(me).advancedWithoutTech || me.techs.includes('metasynthesis'))) || (planet.type === 'wild' ? RESOURCES.some(techOk) : techOk(planet.type));
       const canSettle =
         !!me && v.status === 'playing' && v.phase === 'actions' && s.owner === me.id && !me.passed && me.colonyShips > 0 && !planet.cube && advancedOk && (this.mode.kind === 'idle' || this.mode.kind === 'trade');
       if (canSettle) {
@@ -702,6 +707,13 @@ export class GameScene extends Phaser.Scene {
           },
         },
       ]);
+      const dipOn = v.players.length >= 3 && (v.diplomacy ?? v.players.length >= 4);
+      const dipLabel = v.players.length < 3 ? 'Diplomacy: needs 3+ players' : `Diplomacy: ${dipOn ? 'on' : 'off'}${v.diplomacy === null ? ' (default)' : ''}`;
+      if (me && me.id === v.hostId) {
+        buttonRow([{ label: dipLabel, onClick: () => this.send({ type: 'setDiplomacy', on: !dipOn }), kind: v.players.length < 3 ? 'disabled' : 'secondary' }]);
+      } else {
+        text(dipLabel, 12, MUTED);
+      }
       if (me && me.id === v.hostId) {
         const enough = v.players.length >= 2;
         buttonRow([{ label: enough ? 'Start game' : 'Need 2+ players', onClick: () => this.send({ type: 'start' }), kind: enough ? 'primary' : 'disabled' }]);
@@ -746,6 +758,8 @@ export class GameScene extends Phaser.Scene {
         y += 10;
       });
     }
+
+    if (me && v.status === 'playing' && v.diplomacy) this.drawDiplomacy(v, me, text, buttonRow);
 
     if (v.status === 'playing' && me && v.phase === 'upkeep') {
       if (v.upkeepPending.includes(me.id)) {
@@ -802,9 +816,9 @@ export class GameScene extends Phaser.Scene {
       text(`Winner: ${names.join(' and ')}`, 17, ACCENT, true);
       const breakdown = scoreBreakdown(v);
       const rows = [...v.players].sort((a, b) => (breakdown[b.id]?.total ?? 0) - (breakdown[a.id]?.total ?? 0));
-      text(['Final scores (sectors + reputation + techs + discoveries + monoliths):', ...rows.map((p) => {
+      text(['Final scores (sectors + reputation + techs + discoveries + monoliths + diplomacy):', ...rows.map((p) => {
         const b = breakdown[p.id]!;
-        return `${p.name}: ${b.total} VP  (${b.sectors} + ${b.reputation} + ${b.techs} + ${b.discoveries} + ${b.monoliths})`;
+        return `${p.name}: ${b.total} VP  (${b.sectors} + ${b.reputation} + ${b.techs} + ${b.discoveries} + ${b.monoliths} + ${b.diplomacy})`;
       })].join('\n'), 13, INK);
     }
 
@@ -822,6 +836,51 @@ export class GameScene extends Phaser.Scene {
     for (const entry of v.log.slice(-14).reverse()) {
       if (y > height - 30) break;
       text(entry.text, 12, MUTED);
+    }
+  }
+
+  /**
+   * Offers to and from you, relations you have, and who you could offer relations to on
+   * your turn (offering is free). Draws through the panel's own text and button helpers.
+   */
+  private drawDiplomacy(v: PlayerView, me: Player, text: (t: string, size?: number, color?: string, bold?: boolean) => Phaser.GameObjects.Text, buttonRow: (b: ButtonSpec[]) => void): void {
+    const name = (id: string) => v.players.find((p) => p.id === id)?.name ?? 'Someone';
+    const cubeButtons = (label: (r: Resource) => string, act: (r: Resource) => void, kind: ButtonKind = 'secondary'): ButtonSpec[] =>
+      RESOURCES.map((r) => ({ label: label(r), onClick: () => act(r), kind: me.populationOnTrack[r] > 0 ? kind : ('disabled' as const) }));
+    let wrote = false;
+    const heading = () => {
+      if (!wrote) text('Diplomacy', 13, '#b48cff', true);
+      wrote = true;
+    };
+    for (const offer of v.proposals.filter((o) => o.to === me.id)) {
+      heading();
+      text(`${name(offer.from)} offers relations, sending a ${offer.cube} cube. Accept by sending one of yours (+1 VP each, and both of you produce more):`, 12, INK);
+      buttonRow([...cubeButtons((r) => `Send ${r}`, (r) => this.send({ type: 'answerDiplomacy', from: offer.from, accept: true, cube: r }), 'primary'), { label: 'Decline', onClick: () => this.send({ type: 'answerDiplomacy', from: offer.from, accept: false }), kind: 'secondary' }]);
+    }
+    for (const offer of v.proposals.filter((o) => o.from === me.id)) {
+      heading();
+      text(`Waiting for ${name(offer.to)} to answer your offer.`, 12, MUTED);
+    }
+    const partners = v.players.filter((p) => p.id !== me.id && inRelations(me, p));
+    if (partners.length) {
+      heading();
+      text(`Ambassadors: ${me.ambassadors.map((a) => `${name(a.from)} (${a.cube})`).join(', ')}. Moving into a partner's space breaks relations.`, 12, MUTED);
+    }
+    if (v.traitor) {
+      heading();
+      text(v.traitor === me.id ? 'You hold the Traitor tile (−2 VP, no new relations).' : `${name(v.traitor)} holds the Traitor tile.`, 12, v.traitor === me.id ? DANGER : MUTED);
+    }
+    if (canAct(v, me.id) && this.mode.kind === 'idle') {
+      const options = v.players.filter((p) => p.id !== me.id && !diplomacyProblem(v, me, p) && !v.proposals.some((o) => (o.from === me.id && o.to === p.id) || (o.from === p.id && o.to === me.id)));
+      for (const p of options) {
+        heading();
+        if (this.offerTo === p.id) {
+          text(`Offer relations to ${p.name}: which cube do you send?`, 12, ACCENT);
+          buttonRow([...cubeButtons((r) => r, (r) => { this.offerTo = null; this.send({ type: 'proposeDiplomacy', to: p.id, cube: r }); }, 'primary'), { label: 'Cancel', onClick: () => { this.offerTo = null; this.redraw(); }, kind: 'secondary' }]);
+        } else {
+          buttonRow([{ label: `Offer relations to ${p.name}`, onClick: () => { this.offerTo = p.id; this.redraw(); }, kind: 'secondary' }]);
+        }
+      }
     }
   }
 
@@ -877,9 +936,9 @@ export class GameScene extends Phaser.Scene {
     }
 
     // Influence track: discs cover upkeep coins, rightmost first.
-    const totalDiscs = speciesOf(me).discs;
-    const discW = innerW / totalDiscs;
-    const off = totalDiscs - me.discsOnTrack;
+    const discCount = totalDiscs(me);
+    const discW = innerW / discCount;
+    const off = discCount - me.discsOnTrack;
     const player = this.view?.players.find((p) => p.id === me.id);
     const discColor = player ? PLAYER_COLORS[player.color] : 0xffffff;
     this.panel.add(this.add.text(inner, y, `Influence · upkeep ${upkeep(me)}`, { fontFamily: FONT, fontSize: '13px', color: INK, fontStyle: 'bold' }));
@@ -888,7 +947,7 @@ export class GameScene extends Phaser.Scene {
     y += 17;
     const tg = this.add.graphics();
     this.panel.add(tg);
-    for (let i = 0; i < totalDiscs; i++) {
+    for (let i = 0; i < discCount; i++) {
       const cx = inner + discW * (i + 0.5);
       this.anchors.discs[i] = { x: cx, y: y + 11 };
       // Slot i shows the upkeep you pay once i+1 discs are off the track.
@@ -1098,17 +1157,17 @@ export class GameScene extends Phaser.Scene {
       const at = this.anchors.sectorDiscs.get(`${sec.q},${sec.r}`);
       if (!at || old?.owner === sec.owner || !next()) continue;
       if (sec.owner) {
-        const from = sec.owner === you && prevMe ? this.anchors.discs[speciesOf(prevMe).discs - prevMe.discsOnTrack + discsTaken++] : undefined;
+        const from = sec.owner === you && prevMe ? this.anchors.discs[totalDiscs(prevMe) - prevMe.discsOnTrack + discsTaken++] : undefined;
         if (from) this.fly(this.discToken(this.ownerColor(sec.owner)), from, at, stagger());
         else this.popIn(this.discToken(this.ownerColor(sec.owner)), at, stagger());
       } else if (old?.owner) {
-        const to = old.owner === you && me ? this.anchors.discs[speciesOf(me).discs - me.discsOnTrack - 1 - discsBack++] : undefined;
+        const to = old.owner === you && me ? this.anchors.discs[totalDiscs(me) - me.discsOnTrack - 1 - discsBack++] : undefined;
         if (to) this.fly(this.discToken(this.ownerColor(old.owner)), at, to, stagger());
         else this.fadeOut(this.discToken(this.ownerColor(old.owner)), at, stagger());
       }
     }
     if (me && prevMe && me.discsOnActions > prevMe.discsOnActions && this.anchors.actions) {
-      const from = this.anchors.discs[speciesOf(prevMe).discs - prevMe.discsOnTrack + discsTaken];
+      const from = this.anchors.discs[totalDiscs(prevMe) - prevMe.discsOnTrack + discsTaken];
       const to = { x: this.anchors.actions.x + (me.discsOnActions - 1) * 14, y: this.anchors.actions.y };
       if (from) this.fly(this.discToken(this.ownerColor(me.id), 5), from, to, stagger());
     }

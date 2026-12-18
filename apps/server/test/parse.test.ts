@@ -32,3 +32,12 @@ test('species and double research are parsed strictly', () => {
   assert.deepEqual(parseMove({ type: 'research', tech: 'plasma', also: 'fusion' }), { type: 'research', tech: 'plasma', also: 'fusion' });
   assert.equal(parseMove({ type: 'research', tech: 'plasma', also: 3 }), null);
 });
+
+test('diplomacy moves are parsed strictly', () => {
+  assert.deepEqual(parseMove({ type: 'setDiplomacy', on: true }), { type: 'setDiplomacy', on: true });
+  assert.equal(parseMove({ type: 'setDiplomacy', on: 'yes' }), null);
+  assert.deepEqual(parseMove({ type: 'proposeDiplomacy', to: 'p2', cube: 'money' }), { type: 'proposeDiplomacy', to: 'p2', cube: 'money' });
+  assert.equal(parseMove({ type: 'proposeDiplomacy', to: 'p2', cube: 'gold' }), null);
+  assert.deepEqual(parseMove({ type: 'answerDiplomacy', from: 'p1', accept: false, cube: 'x' }), { type: 'answerDiplomacy', from: 'p1', accept: false });
+  assert.equal(parseMove({ type: 'answerDiplomacy', from: 'p1', accept: true }), null);
+});

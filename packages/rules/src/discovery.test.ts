@@ -173,7 +173,7 @@ test('games from step 5 load with discoveries set up', () => {
   for (const p of s.players as Record<string, unknown>[]) { delete p.discoveries; delete p.ancientParts; }
   for (const x of s.sectors as Record<string, unknown>[]) { delete x.discovery; delete x.structures; }
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 7);
+  assert.equal(up.schemaVersion, 8);
   assert.equal(up.discoveryBag.length, allDiscoveryTiles().length);
   assert.ok(up.sectors.every((x) => x.structures.length === 0 && !x.discovery));
 });

@@ -94,6 +94,9 @@ export class GameRoom extends Room {
     if (newlyShort.length > 0) {
       void services.notifier.notify({ kind: 'upkeep', game: this.game, playerIds: newlyShort, online });
     }
+    if (move.type === 'proposeDiplomacy') {
+      void services.notifier.notify({ kind: 'diplomacy', game: this.game, from: playerId, to: move.to, online });
+    }
     if (result.state.status === 'finished' && move.type !== 'join') {
       void services.notifier.notify({ kind: 'gameOver', game: this.game, online });
     }
@@ -184,6 +187,18 @@ export function parseMove(payload: unknown): Move | null {
       if (typeof m.tech !== 'string' || m.tech.length >= 40) return null;
       if (m.also === undefined) return { type: 'research', tech: m.tech };
       return typeof m.also === 'string' && m.also.length < 40 ? { type: 'research', tech: m.tech, also: m.also } : null;
+    }
+    case 'setDiplomacy':
+      return typeof m.on === 'boolean' ? { type: 'setDiplomacy', on: m.on } : null;
+    case 'proposeDiplomacy': {
+      const cube = resourceOf(m.cube);
+      return typeof m.to === 'string' && m.to.length < 64 && cube ? { type: 'proposeDiplomacy', to: m.to, cube } : null;
+    }
+    case 'answerDiplomacy': {
+      if (typeof m.from !== 'string' || m.from.length >= 64 || typeof m.accept !== 'boolean') return null;
+      if (!m.accept) return { type: 'answerDiplomacy', from: m.from, accept: false };
+      const cube = resourceOf(m.cube);
+      return cube ? { type: 'answerDiplomacy', from: m.from, accept: true, cube } : null;
     }
     case 'chooseSpecies':
       return isSpecies(m.species) ? { type: 'chooseSpecies', species: m.species } : null;

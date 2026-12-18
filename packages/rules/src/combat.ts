@@ -155,10 +155,11 @@ function drawReputation(s: GameState, p: Player, count: number): void {
   if (drawn.length === 0) return;
   const best = drawn[0]!;
   const returned = drawn.slice(1);
-  if (p.reputation.length < speciesOf(p).reputationSlots) {
+  // Ambassadors share the reputation track.
+  if (p.reputation.length < speciesOf(p).reputationSlots - (p.ambassadors?.length ?? 0)) {
     p.reputation.push(best);
   } else {
-    const lowest = Math.min(...p.reputation);
+    const lowest = p.reputation.length ? Math.min(...p.reputation) : Infinity;
     if (best > lowest) {
       p.reputation.splice(p.reputation.indexOf(lowest), 1, best);
       returned.push(lowest);
@@ -222,6 +223,15 @@ export function runCombatPhase(s: GameState): void {
     const defender = s.players.find((p) => p.id === sector.owner);
     if (!defender) continue;
     let destroyed = 0;
+    const attackerPlayer = s.players.find((p) => p.id === invader);
+    // Neutron Bombs: armed ships wipe out every cube, no rolls needed.
+    const neutron = !!attackerPlayer?.techs.includes('neutron-bombs') && shipsAt(s, sector).some((x) => shipStats(s, x).cannons.length > 0);
+    for (const planet of neutron ? sector.planets : []) {
+      if (!planet.cube) continue;
+      defender.populationOnTrack[planet.cube] += 1;
+      planet.cube = null;
+      destroyed++;
+    }
     for (const ship of shipsAt(s, sector)) {
       const st = shipStats(s, ship);
       for (const _ of st.cannons) {
