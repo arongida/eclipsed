@@ -3,7 +3,7 @@ import type { SpeciesId } from './species.js';
 import type { Blueprints, NpcKind, ShipType } from './ships.js';
 
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -40,6 +40,10 @@ export interface Player {
   reactions: boolean;
   /** Chosen in the lobby; changes the starting position and a few rules. */
   species: SpeciesId;
+  /** A computer player, added by the host. */
+  bot?: boolean;
+  /** A human seat the computer is playing for now (handy for testing, or when someone is away). */
+  autopilot?: boolean;
   storage: Resources;
   /** Population cubes still on each track. Cubes on planets raise production. */
   populationOnTrack: Resources;
@@ -178,7 +182,7 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 8;
+  schemaVersion: 9;
   id: string;
   /** Number of moves applied. Used for optimistic saving. */
   version: number;
@@ -245,6 +249,9 @@ export type Move =
   | { type: 'join'; name: string }
   | { type: 'chooseSpecies'; species: SpeciesId }
   | { type: 'setDiplomacy'; on: boolean }
+  | { type: 'addBot' }
+  | { type: 'removeBot'; playerId: string }
+  | { type: 'setAutopilot'; on: boolean }
   | { type: 'proposeDiplomacy'; to: string; cube: Resource }
   | { type: 'answerDiplomacy'; from: string; accept: boolean; cube?: Resource }
   | { type: 'start' }

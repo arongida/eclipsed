@@ -41,3 +41,11 @@ test('diplomacy moves are parsed strictly', () => {
   assert.deepEqual(parseMove({ type: 'answerDiplomacy', from: 'p1', accept: false, cube: 'x' }), { type: 'answerDiplomacy', from: 'p1', accept: false });
   assert.equal(parseMove({ type: 'answerDiplomacy', from: 'p1', accept: true }), null);
 });
+
+test('bot moves are parsed strictly', () => {
+  assert.deepEqual(parseMove({ type: 'addBot', extra: 1 }), { type: 'addBot' });
+  assert.deepEqual(parseMove({ type: 'removeBot', playerId: 'bot-1-1' }), { type: 'removeBot', playerId: 'bot-1-1' });
+  assert.equal(parseMove({ type: 'removeBot' }), null);
+  assert.deepEqual(parseMove({ type: 'setAutopilot', on: false }), { type: 'setAutopilot', on: false });
+  assert.equal(parseMove({ type: 'setAutopilot', on: 1 }), null);
+});

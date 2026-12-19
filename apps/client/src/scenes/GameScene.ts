@@ -677,18 +677,20 @@ export class GameScene extends Phaser.Scene {
       const status =
         v.status === 'lobby' ? (p.id === v.hostId ? 'host' : '')
         : v.phase === 'upkeep' ? (v.upkeepPending.includes(p.id) ? 'short on upkeep' : 'ready')
-        : p.passed ? (active ? 'reacting' : p.reactions ? 'passed' : 'passed, no reactions') : active ? 'playing' : '';
+        : p.passed ? (active ? 'reacting' : 'passed') : active ? 'playing' : '';
       const hiddenRep = p.id !== v.you && v.status !== 'finished' && p.reputation.length > 0 ? ` +${p.reputation.length}?` : '';
-      const nameText = this.add.text(x + 18, y, `${p.name}${p.id === v.you ? ' (you)' : ''}`, { fontFamily: FONT, fontSize: '14px', color: INK, fontStyle: active ? 'bold' : 'normal' });
-      this.panel.add(nameText);
-      const sp = SPECIES_STYLE[p.species ?? 'terran'];
-      this.panel.add(this.add.text(x + 24 + nameText.width, y + 2, `${sp.mark} ${SPECIES[p.species ?? 'terran'].name}`, { fontFamily: FONT, fontSize: '11px', color: sp.color }));
+      // Two lines: name and score/status, then species (and autopilot) in small type.
+      this.panel.add(this.add.text(x + 18, y, `${p.name}${p.id === v.you ? ' (you)' : ''}`, { fontFamily: FONT, fontSize: '14px', color: INK, fontStyle: active ? 'bold' : 'normal' }));
       this.panel.add(
         this.add
           .text(x + w, y, [v.status === 'lobby' ? '' : `${sc[p.id] ?? 0}${hiddenRep} VP`, status].filter(Boolean).join(' · '), { fontFamily: FONT, fontSize: '13px', color: active ? ACCENT : MUTED })
           .setOrigin(1, 0),
       );
-      y += 22;
+      const sp = SPECIES_STYLE[p.species ?? 'terran'];
+      const sub = this.add.text(x + 18, y + 18, `${sp.mark} ${SPECIES[p.species ?? 'terran'].name}`, { fontFamily: FONT, fontSize: '11px', color: sp.color });
+      this.panel.add(sub);
+      if (p.autopilot) this.panel.add(this.add.text(x + 24 + sub.width, y + 18, '· on autopilot', { fontFamily: FONT, fontSize: '11px', color: ACCENT }));
+      y += 36;
     }
     y += 6;
 
@@ -710,6 +712,12 @@ export class GameScene extends Phaser.Scene {
       const dipOn = v.players.length >= 3 && (v.diplomacy ?? v.players.length >= 4);
       const dipLabel = v.players.length < 3 ? 'Diplomacy: needs 3+ players' : `Diplomacy: ${dipOn ? 'on' : 'off'}${v.diplomacy === null ? ' (default)' : ''}`;
       if (me && me.id === v.hostId) {
+        // Bots fill empty seats, for testing or for a game with fewer friends.
+        const bots = v.players.filter((p) => p.bot);
+        buttonRow([
+          { label: 'Add a bot', onClick: () => this.send({ type: 'addBot' }), kind: v.players.length >= 4 ? 'disabled' : 'secondary' },
+          ...bots.map((b) => ({ label: `Remove ${b.name.replace(' (bot)', '')}`, onClick: () => this.send({ type: 'removeBot', playerId: b.id }), kind: 'secondary' as const })),
+        ]);
         buttonRow([{ label: dipLabel, onClick: () => this.send({ type: 'setDiplomacy', on: !dipOn }), kind: v.players.length < 3 ? 'disabled' : 'secondary' }]);
       } else {
         text(dipLabel, 12, MUTED);
@@ -830,6 +838,9 @@ export class GameScene extends Phaser.Scene {
     if (v.status !== 'lobby') tools.push({ label: 'Techs', onClick: () => me && this.research.open(v, me, canAct(v, me.id)), kind: me ? 'secondary' : 'disabled' });
     if (v.battles.length > 0) tools.push({ label: `Battles (${v.battles.length})`, onClick: () => this.playReplay(v.battles, 0), kind: 'secondary' });
     if (me) tools.push({ label: 'Notifications', onClick: () => this.openNotifications(v), kind: 'secondary' });
+    if (me && v.status === 'playing') {
+      tools.push({ label: me.autopilot ? 'Autopilot: on' : 'Autopilot', onClick: () => this.send({ type: 'setAutopilot', on: !me.autopilot }), kind: me.autopilot ? 'primary' : 'secondary' });
+    }
     if (tools.length) buttonRow(tools);
 
     text('Log', 12, MUTED, true);
@@ -1007,6 +1018,10 @@ export class GameScene extends Phaser.Scene {
   }
 
   private drawActions(v: PlayerView, me: Player, text: (t: string, size?: number, color?: string) => unknown, buttonRow: (b: ButtonSpec[]) => void) {
+    if (me.autopilot) {
+      text('The autopilot is playing your seat. Turn it off under the tools below to take over.', 13, ACCENT);
+      return;
+    }
     const hasDisc = me.discsOnTrack > 0;
     const mode = this.mode;
     const reacting = me.passed;

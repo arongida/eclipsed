@@ -17,7 +17,7 @@ const port = 2600 + Math.floor(Math.random() * 300);
 const url = `http://127.0.0.1:${port}`;
 
 async function startServer(dataDir: string): Promise<ChildProcess> {
-  const env = { ...process.env, PORT: String(port), DATA_DIR: dataDir, ECLIPSED_SKIP_ENV_FILE: '1' } as NodeJS.ProcessEnv;
+  const env = { ...process.env, PORT: String(port), DATA_DIR: dataDir, ECLIPSED_SKIP_ENV_FILE: '1', BOT_DELAY_MS: '0' } as NodeJS.ProcessEnv;
   if (process.env.TEST_DATABASE_URL) env.DATABASE_URL = process.env.TEST_DATABASE_URL;
   else delete env.DATABASE_URL;
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -48,8 +48,8 @@ async function joinGame(gameId: string, token: string, name: string) {
   return { room, views, errors };
 }
 
-async function until<T>(get: () => T | undefined, what: string): Promise<T> {
-  for (let i = 0; i < 100; i++) {
+async function until<T>(get: () => T | undefined, what: string, tries = 100): Promise<T> {
+  for (let i = 0; i < tries; i++) {
     const v = get();
     if (v !== undefined) return v;
     await new Promise((r) => setTimeout(r, 50));
@@ -162,6 +162,35 @@ test('contact and host settings APIs check who is asking', async () => {
     assert.equal(put.status, 200);
     assert.deepEqual(await (await api(`/api/games/${id}/settings`, A)).json(), { discordWebhookSet: true });
   } finally {
+    await stopServer(server);
+  }
+});
+
+test('bots play their turns on the server, and autopilot finishes the game', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'eclipsed-'));
+  const server = await startServer(dataDir);
+  let room: Room | null = null;
+  try {
+    const { id } = (await (await fetch(`${url}/api/games`, { method: 'POST' })).json()) as { id: string };
+    const a = await joinGame(id, A, 'Áron');
+    room = a.room;
+    await until(() => latest(a.views, (v) => v.players.length === 1), 'Áron in lobby');
+    a.room.send('move', { type: 'addBot' });
+    a.room.send('move', { type: 'addBot' });
+    const lobby = await until(() => latest(a.views, (v) => v.players.length === 3), 'two bots');
+    assert.ok(lobby.players.slice(1).every((p) => p.bot));
+    a.room.send('move', { type: 'start' });
+    const started = await until(() => latest(a.views, (v) => v.status === 'playing'), 'start');
+    // Áron passes; the bots take their turns until it is his turn again.
+    a.room.send('move', { type: 'pass', reactions: false });
+    await until(() => latest(a.views, (v) => v.version > started.version + 2 && v.round >= 1 && v.players.filter((p) => p.bot).every((p) => p.passed || v.round > 1)), 'bots to move', 200);
+    // Hand the seat over: the computer plays the game to the end.
+    a.room.send('move', { type: 'setAutopilot', on: true });
+    const done = await until(() => latest(a.views, (v) => v.status === 'finished'), 'the game to end', 1200);
+    assert.ok(done.winnerIds.length >= 1);
+    assert.deepEqual(a.errors, []);
+  } finally {
+    await room?.leave();
     await stopServer(server);
   }
 });

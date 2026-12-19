@@ -4,6 +4,12 @@ An online 4X inspired by the board game *Eclipse*, made for playing with friends
 
 So far: players join from a link and play 8 rounds of exploring, expanding, researching and fighting, with Eclipse's economy; the game survives everyone leaving and the server restarting; and players get told when it's their turn (Discord, email, browser push).
 
+## Bots and autopilot
+
+To test (or play with fewer friends), the host can **Add a bot** in the lobby, up to 4 seats. Bots get a species nobody has taken and play their own turns on the server, with a short pause between moves so you can follow them (`BOT_DELAY_MS`, default 700). During a game, any player can switch on **Autopilot** under the tools to let the computer play their seat, and switch it off to take over again.
+
+The bot (`packages/rules/src/bot.ts`) plays a plain game: it explores early, claims and settles sectors, researches, builds and upgrades, attacks guards and rivals it clearly outguns, offers and accepts diplomacy, and never spends itself into an upkeep it can't pay. Bots only move while someone has the game open; otherwise they carry on when it is next opened. The tests use the same bot to play whole 4-player games after every change.
+
 ## Species
 
 In the lobby everyone picks a species (each once per game, except the Terran Union). They start differently and bend a few rules:

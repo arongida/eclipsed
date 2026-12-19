@@ -1,5 +1,5 @@
 import { Room, type Client } from '@colyseus/core';
-import { SHIP_TYPES, activePlayer, applyMove, isSpecies, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
+import { SHIP_TYPES, activePlayer, applyMove, isComputer, isSpecies, nextComputerMove, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
 import { isValidToken, publicIdFromToken } from './identity.js';
 import { services } from './services.js';
 
@@ -14,6 +14,9 @@ interface UserData {
   playerId: string;
 }
 
+/** Pause between computer moves so people can follow them (0 in tests). */
+const BOT_DELAY_MS = Number(process.env.BOT_DELAY_MS ?? 700);
+
 /**
  * One live room per game that someone currently has open. The room is only a
  * cache: the game itself lives in the store and is saved after every move, so
@@ -26,6 +29,7 @@ export class GameRoom extends Room {
   private game!: GameState;
   /** Moves are applied one at a time, in arrival order. */
   private queue: Promise<void> = Promise.resolve();
+  private botTimer: ReturnType<typeof setTimeout> | null = null;
 
   messages = {
     move: (client: Client, payload: unknown) => {
@@ -43,6 +47,8 @@ export class GameRoom extends Room {
     if (!state) throw new Error('Game not found, or made with a version of Eclipsed that can no longer open it.');
     this.game = state;
     console.log(`[room] opened game ${state.id} (v${state.version}, ${state.status})`);
+    // Bots pick up where they left off when someone opens the game again.
+    this.scheduleBots();
   }
 
   onJoin(client: Client, options: JoinOptions) {
@@ -59,22 +65,42 @@ export class GameRoom extends Room {
   }
 
   onDispose() {
+    if (this.botTimer) clearTimeout(this.botTimer);
     console.log(`[room] closed game ${this.game?.id}`);
   }
 
   private enqueue(client: Client, move: Move) {
-    this.queue = this.queue.then(() => this.apply(client, move)).catch((err) => {
+    this.queue = this.queue.then(() => this.apply(playerOf(client), move, client)).catch((err) => {
       console.error(`[room] game ${this.game.id}:`, err);
       client.send('error', { message: 'The server could not save that move. Try again.' });
     });
   }
 
-  private async apply(client: Client, move: Move) {
-    const playerId = playerOf(client);
+  /**
+   * Bots and players on autopilot move one at a time after a short pause, through the
+   * same queue as everyone else. Runs while the room is open, which it is while anyone
+   * has the game up; otherwise they carry on when someone next opens it.
+   */
+  private scheduleBots() {
+    if (this.botTimer || !nextComputerMove(this.game)) return;
+    this.botTimer = setTimeout(() => {
+      this.botTimer = null;
+      this.queue = this.queue
+        .then(async () => {
+          const next = nextComputerMove(this.game);
+          if (next) await this.apply(next.playerId, next.move, null);
+        })
+        .catch((err) => console.error(`[room] game ${this.game.id} bot:`, err));
+    }, BOT_DELAY_MS);
+  }
+
+  private async apply(playerId: string, move: Move, client: Client | null) {
     const result = applyMove(this.game, playerId, move);
     if (!result.ok) {
-      client.send('error', { message: result.error });
-      this.sendView(client);
+      if (client) {
+        client.send('error', { message: result.error });
+        this.sendView(client);
+      }
       return;
     }
     const before = activePlayer(this.game)?.id;
@@ -83,18 +109,21 @@ export class GameRoom extends Room {
     await services.store.save(result.state, this.game.version);
     this.game = result.state;
     this.broadcastViews();
+    this.scheduleBots();
 
     // Notifications never hold up the game: they run in the background.
-    const online = new Set(this.clients.map(playerOf));
+    // Computer seats never need waking up.
+    const online = new Set([...this.clients.map(playerOf), ...this.game.players.filter(isComputer).map((p) => p.id)]);
     const after = activePlayer(this.game)?.id;
-    if (after && after !== before) {
+    if (after && after !== before && !isComputer(this.game.players.find((p) => p.id === after)!)) {
       void services.notifier.notify({ kind: 'turn', game: this.game, playerId: after, online });
     }
-    const newlyShort = this.game.phase === 'upkeep' ? this.game.upkeepPending.filter((id) => !shortBefore.has(id)) : [];
+    const human = (id: string) => !isComputer(this.game.players.find((p) => p.id === id) ?? {});
+    const newlyShort = this.game.phase === 'upkeep' ? this.game.upkeepPending.filter((id) => !shortBefore.has(id) && human(id)) : [];
     if (newlyShort.length > 0) {
       void services.notifier.notify({ kind: 'upkeep', game: this.game, playerIds: newlyShort, online });
     }
-    if (move.type === 'proposeDiplomacy') {
+    if (move.type === 'proposeDiplomacy' && human(move.to)) {
       void services.notifier.notify({ kind: 'diplomacy', game: this.game, from: playerId, to: move.to, online });
     }
     if (result.state.status === 'finished' && move.type !== 'join') {
@@ -200,6 +229,12 @@ export function parseMove(payload: unknown): Move | null {
       const cube = resourceOf(m.cube);
       return cube ? { type: 'answerDiplomacy', from: m.from, accept: true, cube } : null;
     }
+    case 'addBot':
+      return { type: 'addBot' };
+    case 'removeBot':
+      return typeof m.playerId === 'string' && m.playerId.length < 64 ? { type: 'removeBot', playerId: m.playerId } : null;
+    case 'setAutopilot':
+      return typeof m.on === 'boolean' ? { type: 'setAutopilot', on: m.on } : null;
     case 'chooseSpecies':
       return isSpecies(m.species) ? { type: 'chooseSpecies', species: m.species } : null;
     case 'upgrade': {

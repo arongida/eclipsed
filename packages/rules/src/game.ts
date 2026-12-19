@@ -25,7 +25,8 @@ import {
 } from './map.js';
 import { DISCOVERIES, DISCOVERY_VP, MONOLITH_VP, STRUCTURES, allDiscoveryTiles, type StructureKind } from './discovery.js';
 import { shuffle } from './rng.js';
-import { SPECIES, isSpecies, speciesOf, type Activations, type SpeciesId } from './species.js';
+import { SPECIES, SPECIES_IDS, isSpecies, speciesOf, type Activations, type SpeciesId } from './species.js';
+import { BOT_NAMES } from './bot.js';
 import { SHIP_CLASSES, SHIP_TYPES, STARTING_BLUEPRINTS, ancientPartsProblem, blueprintProblem, type Blueprints, type ShipType } from './ships.js';
 import { ADVANCED_PLANET_TECH, RARE_TECHS, TECHS, TECH_ROUND_DRAW, TECH_START_DRAW, allTechTiles, techCost, techVp } from './tech.js';
 import { RING_TILE_IDS, rotatedWormholes, tile } from './tiles.js';
@@ -128,7 +129,7 @@ export function upgradeState(saved: unknown): GameState | null {
   if (s?.schemaVersion === 7) {
     // v8 added diplomacy and rare techs (shuffled into the bag of a running game).
     const g = s as unknown as GameState;
-    g.schemaVersion = 8;
+    (g as { schemaVersion: number }).schemaVersion = 8;
     for (const p of g.players) p.ambassadors = [];
     Object.assign(g, { diplomacy: g.status === 'lobby' ? null : false, proposals: [], traitor: null });
     if (g.status !== 'lobby') {
@@ -136,7 +137,11 @@ export function upgradeState(saved: unknown): GameState | null {
       g.techBag = bag.items;
       g.rngSeed = bag.seed;
     }
-    return g;
+  }
+  if (s?.schemaVersion === 8) {
+    // v9 added computer players; nothing to change in a saved game.
+    (s as { schemaVersion: number }).schemaVersion = 9;
+    return s as unknown as GameState;
   }
   return null;
 }
@@ -236,6 +241,12 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
   switch (move.type) {
     case 'chooseSpecies':
       return chooseSpecies(s, playerId, move.species);
+    case 'addBot':
+      return addBot(s, playerId);
+    case 'removeBot':
+      return removeBot(s, playerId, move.playerId);
+    case 'setAutopilot':
+      return setAutopilot(s, playerId, move.on === true);
     case 'setDiplomacy':
       return setDiplomacy(s, playerId, move.on === true);
     case 'proposeDiplomacy':
@@ -309,6 +320,47 @@ function join(s: GameState, playerId: string, rawName: string): string | null {
   });
   if (!s.hostId) s.hostId = playerId;
   s.log.push({ round: 0, text: `${name} joined.` });
+  return null;
+}
+
+/** The host fills a seat with a computer player, with a species nobody has taken. */
+function addBot(s: GameState, playerId: string): string | null {
+  if (s.status !== 'lobby') return 'Bots join in the lobby.';
+  if (s.hostId !== playerId) return 'Only the host can add bots.';
+  const n = s.players.filter((p) => p.bot).length;
+  const id = `bot-${n + 1}-${s.players.length}`;
+  const name = `${BOT_NAMES[n % BOT_NAMES.length]} (bot)`;
+  const err = join(s, id, name);
+  if (err) return err;
+  const bot = findPlayer(s, id)!;
+  bot.bot = true;
+  const free = SPECIES_IDS.filter((x) => x !== 'terran' && !s.players.some((p) => p.species === x));
+  bot.species = free[(s.players.length * 3) % Math.max(1, free.length)] ?? 'terran';
+  return null;
+}
+
+function removeBot(s: GameState, playerId: string, botId: string): string | null {
+  if (s.status !== 'lobby') return 'Bots can only be removed in the lobby.';
+  if (s.hostId !== playerId) return 'Only the host can remove bots.';
+  const bot = findPlayer(s, botId);
+  if (!bot?.bot) return 'That is not a bot.';
+  s.players = s.players.filter((p) => p.id !== botId);
+  // Seats and colours follow join order.
+  s.players.forEach((p, seat) => {
+    p.seat = seat;
+    p.color = PLAYER_COLORS[seat] ?? 'red';
+  });
+  s.log.push({ round: 0, text: `${bot.name} left.` });
+  return null;
+}
+
+/** Let the computer play your seat for a while, or take it back. */
+function setAutopilot(s: GameState, playerId: string, on: boolean): string | null {
+  const me = findPlayer(s, playerId);
+  if (!me) return 'You are not in this game.';
+  if (me.bot) return 'Bots always play themselves.';
+  me.autopilot = on;
+  s.log.push({ round: s.round, text: on ? `${me.name} handed their seat to the autopilot.` : `${me.name} took their seat back.` });
   return null;
 }
 
