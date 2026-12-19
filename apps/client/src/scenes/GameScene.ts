@@ -58,6 +58,7 @@ import {
   type ShipType,
   type StructureKind,
 } from '@eclipsed/rules';
+import { sound, type Sfx } from '../sound';
 import { OrdersDialog, ResearchDialog, SPECIES_STYLE, SpeciesDialog, UpgradeDialog } from '../dialogs';
 import type { GameConnection } from '../net';
 import { ACCENT, CENTER_FILL, DANGER, EDGE, FONT, INK, MUTED, PLAYER_COLORS, RESOURCE_COLORS, RESOURCE_CSS, SECTOR_FILL, WORMHOLE } from '../theme';
@@ -840,6 +841,7 @@ export class GameScene extends Phaser.Scene {
     if (v.status !== 'lobby') tools.push({ label: 'Techs', onClick: () => me && this.research.open(v, me, canAct(v, me.id)), kind: me ? 'secondary' : 'disabled' });
     if (v.battles.length > 0) tools.push({ label: `Battles (${v.battles.length})`, onClick: () => this.playReplay(v.battles, 0), kind: 'secondary' });
     if (me) tools.push({ label: 'Notifications', onClick: () => this.openNotifications(v), kind: 'secondary' });
+    tools.push({ label: sound.muted ? 'Sound: off' : 'Sound: on', onClick: () => { sound.setMuted(!sound.muted); this.redraw(); }, kind: 'secondary' });
     if (me && v.status === 'playing') tools.push({ label: 'Battle orders', onClick: () => this.ordersDialog.open(me), kind: 'secondary' });
     if (me && v.status === 'playing') {
       tools.push({ label: me.autopilot ? 'Autopilot: on' : 'Autopilot', onClick: () => this.send({ type: 'setAutopilot', on: !me.autopilot }), kind: me.autopilot ? 'primary' : 'secondary' });
@@ -1150,9 +1152,9 @@ export class GameScene extends Phaser.Scene {
           if (sec.owner === you && prevMe && me) {
             const slot = POPULATION_PER_TRACK - me.populationOnTrack[pl.cube] - cubesPlaced[pl.cube]!;
             cubesPlaced[pl.cube]!++;
-            this.fly(this.cubeToken(color), this.anchors.track[pl.cube][slot] ?? at, at, stagger(), undefined, RESOURCE_COLORS[pl.cube]);
+            this.fly(this.cubeToken(color), this.anchors.track[pl.cube][slot] ?? at, at, stagger(), undefined, RESOURCE_COLORS[pl.cube], 'cube');
           } else {
-            this.popIn(this.cubeToken(color), at, stagger());
+            this.popIn(this.cubeToken(color), at, stagger(), 'cube');
           }
         } else if (was && old?.owner) {
           const color = this.ownerColor(old.owner);
@@ -1176,8 +1178,8 @@ export class GameScene extends Phaser.Scene {
       if (!at || old?.owner === sec.owner || !next()) continue;
       if (sec.owner) {
         const from = sec.owner === you && prevMe ? this.anchors.discs[totalDiscs(prevMe) - prevMe.discsOnTrack + discsTaken++] : undefined;
-        if (from) this.fly(this.discToken(this.ownerColor(sec.owner)), from, at, stagger());
-        else this.popIn(this.discToken(this.ownerColor(sec.owner)), at, stagger());
+        if (from) this.fly(this.discToken(this.ownerColor(sec.owner)), from, at, stagger(), undefined, undefined, 'disc');
+        else this.popIn(this.discToken(this.ownerColor(sec.owner)), at, stagger(), 'disc');
       } else if (old?.owner) {
         const to = old.owner === you && me ? this.anchors.discs[totalDiscs(me) - me.discsOnTrack - 1 - discsBack++] : undefined;
         if (to) this.fly(this.discToken(this.ownerColor(old.owner)), at, to, stagger());
@@ -1187,7 +1189,7 @@ export class GameScene extends Phaser.Scene {
     if (me && prevMe && me.discsOnActions > prevMe.discsOnActions && this.anchors.actions) {
       const from = this.anchors.discs[totalDiscs(prevMe) - prevMe.discsOnTrack + discsTaken];
       const to = { x: this.anchors.actions.x + (me.discsOnActions - 1) * 14, y: this.anchors.actions.y };
-      if (from) this.fly(this.discToken(this.ownerColor(me.id), 5), from, to, stagger());
+      if (from) this.fly(this.discToken(this.ownerColor(me.id), 5), from, to, stagger(), undefined, undefined, 'disc');
     }
 
     // Ships: glide along the move, pop in when built.
@@ -1200,10 +1202,10 @@ export class GameScene extends Phaser.Scene {
       const dest = { x: to.x, y: to.y + this.size * 0.4 };
       const kind = ship.type ?? ship.owner;
       if (!was) {
-        if (!isNpc(ship.owner)) this.popIn(this.shipToken(kind, ship.owner), dest, stagger());
+        if (!isNpc(ship.owner)) this.popIn(this.shipToken(kind, ship.owner), dest, stagger(), 'build');
       } else if (was.q !== ship.q || was.r !== ship.r) {
         const from = this.anchors.sectors.get(`${was.q},${was.r}`);
-        if (from) this.fly(this.shipToken(kind, ship.owner), { x: from.x, y: from.y + this.size * 0.4 }, dest, stagger(), 900, 0x6ee6ff);
+        if (from) this.fly(this.shipToken(kind, ship.owner), { x: from.x, y: from.y + this.size * 0.4 }, dest, stagger(), 900, 0x6ee6ff, 'warp');
       }
     }
 
@@ -1216,16 +1218,23 @@ export class GameScene extends Phaser.Scene {
       if (!from) continue;
       const to = this.anchors.discoveryCard ?? { x: this.scale.width - PANEL_WIDTH / 2, y: 40 };
       const token = this.add.image(0, 0, 'discovery').setScale(2.4);
-      this.fly(token, from, to, stagger(), 900, 0xe8c547);
+      this.fly(token, from, to, stagger(), 900, 0xe8c547, 'discovery');
     }
 
     // Your turn (or reaction turn, or upkeep to resolve): a banner slides through.
     if (me && prevMe) {
       const mine = (v: PlayerView) => canAct(v, me.id) || canReact(v, me.id);
       const short = (v: PlayerView) => v.phase === 'upkeep' && v.upkeepPending.includes(me.id);
-      if (mine(after) && !mine(before)) this.banner(me.passed ? 'Reaction turn' : 'Your turn');
-      else if (short(after) && !short(before)) this.banner('Upkeep: you are short', DANGER);
-      else if (after.round > before.round) this.banner(`Round ${after.round}`);
+      if (mine(after) && !mine(before)) {
+        this.banner(me.passed ? 'Reaction turn' : 'Your turn');
+        sound.play('turn');
+      } else if (short(after) && !short(before)) {
+        this.banner('Upkeep: you are short', DANGER);
+        sound.play('error');
+      } else if (after.round > before.round) {
+        this.banner(`Round ${after.round}`);
+        sound.play('round');
+      }
     }
 
     // Resource changes as floating numbers by your storage.
@@ -1287,7 +1296,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** Fly a token in an arc from `from` to `to`, with a small landing pulse. */
-  private fly(token: Phaser.GameObjects.Graphics | Phaser.GameObjects.Image | Phaser.GameObjects.Container, from: Point, to: Point, delay: number, duration = 760, trailColor = 0xffffff) {
+  private fly(token: Phaser.GameObjects.Graphics | Phaser.GameObjects.Image | Phaser.GameObjects.Container, from: Point, to: Point, delay: number, duration = 760, trailColor = 0xffffff, land?: Sfx) {
     this.fx.add(token);
     token.setPosition(from.x, from.y).setAlpha(0);
     const lift = Math.min(80, Math.hypot(to.x - from.x, to.y - from.y) * 0.25);
@@ -1314,12 +1323,13 @@ export class GameScene extends Phaser.Scene {
       },
       onComplete: () => {
         this.pulse(to);
+        if (land) sound.play(land);
         this.tweens.add({ targets: token, alpha: 0, duration: 260, onComplete: () => token.destroy() });
       },
     });
   }
 
-  private popIn(token: Phaser.GameObjects.Graphics | Phaser.GameObjects.Container, at: Point, delay: number) {
+  private popIn(token: Phaser.GameObjects.Graphics | Phaser.GameObjects.Container, at: Point, delay: number, land?: Sfx) {
     this.fx.add(token);
     token.setPosition(at.x, at.y).setScale(0).setAlpha(1);
     this.tweens.add({
@@ -1330,6 +1340,7 @@ export class GameScene extends Phaser.Scene {
       ease: 'Back.easeOut',
       onComplete: () => {
         this.pulse(at);
+        if (land) sound.play(land);
         this.tweens.add({ targets: token, alpha: 0, duration: 300, onComplete: () => token.destroy() });
       },
     });
@@ -1464,6 +1475,8 @@ export class GameScene extends Phaser.Scene {
         }
         return;
       }
+      sound.play('laser');
+      sound.play(e.hit ? (e.destroyed ? 'explode' : 'hit') : 'miss', 0.2);
       const shooterName = this.shipName(battle, e.shooter);
       for (const t of tokens.values()) if (!t.dead) t.box.setAlpha(1);
       tokens.get(e.shooter)?.box.setAlpha(0.6);
@@ -1553,13 +1566,17 @@ export class GameScene extends Phaser.Scene {
     });
     if (kind !== 'disabled') {
       b.setInteractive({ useHandCursor: true });
-      b.on('pointerdown', onClick);
+      b.on('pointerdown', () => {
+        sound.play('click');
+        onClick();
+      });
     }
     this.panel.add(b);
     return b;
   }
 
   private showToast(message: string, color = DANGER) {
+    if (color === DANGER) sound.play('error');
     this.toast.setText(message).setBackgroundColor(color).setVisible(true);
     this.toast.setPosition(16, this.scale.height - this.toast.height - 16);
     this.time.delayedCall(4000, () => this.toast.setVisible(false));
