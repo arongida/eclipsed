@@ -1,8 +1,14 @@
-import { friendly, shipsAt } from './map.js';
+import { connectedNeighbors, friendly, shipsAt } from './map.js';
 import { speciesOf } from './species.js';
 import { nextRandom, shuffle } from './rng.js';
 import { NPC_STATS, SHIP_CLASSES, blueprintStats, isNpc, type ShipStats } from './ships.js';
-import type { BattleEvent, BattleReport, BattleShip, GameState, Player, Sector, Ship } from './types.js';
+import type { BattleEvent, BattleReport, BattleShip, CombatOrders, GameState, Player, Sector, Ship } from './types.js';
+
+export const DEFAULT_ORDERS: CombatOrders = { target: 'smart', retreat: 'never', claim: true };
+
+export function ordersOf(p: Pick<Player, 'orders'> | undefined): CombatOrders {
+  return { ...DEFAULT_ORDERS, ...p?.orders };
+}
 
 /** At most this many reputation tiles kept per player. */
 export const REPUTATION_SLOTS = 4;
@@ -62,16 +68,40 @@ export function isHit(rollValue: number, computer: number, shield: number): bool
 }
 
 /**
- * Pick a target automatically: finish off the most valuable ship this shot destroys;
- * otherwise keep hitting the most valuable ship it can hit, most damaged first.
+ * Pick a target, following the shooter's standing orders (NPCs play smart):
+ * - smart: finish off the most valuable ship this shot destroys; otherwise keep hitting
+ *   the most valuable ship it can hit, most damaged first.
+ * - weakest: the ship closest to destruction, to thin out the enemy's numbers.
+ * - biggest: always the most valuable ship it can hit.
  */
-function chooseTarget(enemies: Unit[], rollValue: number, computer: number, damage: number): Unit | null {
+function chooseTarget(enemies: Unit[], rollValue: number, computer: number, damage: number, mode: CombatOrders['target'] = 'smart'): Unit | null {
   const hittable = enemies.filter((e) => e.alive && isHit(rollValue, computer, e.stats.shield));
   if (hittable.length === 0) return null;
   const value = (u: Unit) => KIND_VALUE[shipKind(u.ship)] ?? 1;
+  const left = (u: Unit) => u.stats.hull + 1 - u.damage;
+  if (mode === 'weakest') return [...hittable].sort((a, b) => left(a) - left(b) || value(b) - value(a))[0] ?? null;
+  if (mode === 'biggest') return [...hittable].sort((a, b) => value(b) - value(a) || b.damage - a.damage)[0] ?? null;
   const kills = hittable.filter((e) => e.damage + damage > e.stats.hull);
   const pool = kills.length > 0 ? kills : hittable;
   return [...pool].sort((a, b) => value(b) - value(a) || b.damage - a.damage)[0] ?? null;
+}
+
+/** Expected damage a side deals per round, times how much punishment it can still take. */
+function sidePower(units: Unit[], foes: Unit[]): number {
+  const shield = foes.length ? foes.reduce((a, u) => a + u.stats.shield, 0) / foes.length : 0;
+  return units.reduce((sum, u) => {
+    const chance = Math.min(5, Math.max(1, 1 + u.stats.computer - shield)) / 6;
+    return sum + u.stats.cannons.reduce((a, d) => a + d, 0) * chance * (u.stats.hull + 1 - u.damage);
+  }, 0);
+}
+
+/** A neighbouring sector a player can pull back to: theirs, connected, and free of enemies. */
+function retreatTarget(s: GameState, sector: Sector, owner: string): Sector | null {
+  return (
+    connectedNeighbors(s, sector)
+      .filter((n) => n.owner === owner && shipsAt(s, n).every((x) => friendly(s, owner, x.owner)))
+      .sort((a, b) => b.vp - a.vp)[0] ?? null
+  );
 }
 
 /**
@@ -109,6 +139,10 @@ function fight(s: GameState, sector: Sector, defender: string, attacker: string)
       (KIND_VALUE[shipKind(b.ship)] ?? 0) - (KIND_VALUE[shipKind(a.ship)] ?? 0),
   );
 
+  const orders = (owner: string) => (isNpc(owner) ? DEFAULT_ORDERS : ordersOf(s.players.find((p) => p.id === owner)));
+  const retreated = new Set<string>();
+  const startCount = [units.filter((u) => u.side === 0).length, units.filter((u) => u.side === 1).length];
+
   for (let n = 1; n <= MAX_ENGAGEMENT_ROUNDS && sideAlive(0) && sideAlive(1); n++) {
     if (!armed(0) && !armed(1)) break;
     events.push({ kind: 'round', n });
@@ -118,7 +152,7 @@ function fight(s: GameState, sector: Sector, defender: string, attacker: string)
       for (const damage of shooter.stats.cannons) {
         if (!enemies.some((e) => e.alive)) break;
         const r = roll(s);
-        const target = chooseTarget(enemies, r, shooter.stats.computer, damage);
+        const target = chooseTarget(enemies, r, shooter.stats.computer, damage, orders(shooter.ship.owner).target);
         let destroyed = false;
         if (target) {
           target.damage += damage;
@@ -131,9 +165,29 @@ function fight(s: GameState, sector: Sector, defender: string, attacker: string)
         events.push({ kind: 'shot', shooter: shooter.ship.id, target: target?.ship.id ?? null, roll: r, damage, hit: !!target, destroyed });
       }
     }
+    // After each round, a player whose orders say so pulls their survivors out.
+    for (const side of [0, 1] as const) {
+      const owner = side === 0 ? defender : attacker;
+      if (isNpc(owner) || !sideAlive(side) || !sideAlive(side === 0 ? 1 : 0)) continue;
+      const mine = units.filter((u) => u.side === side && u.alive);
+      const theirs = units.filter((u) => u.side !== side && u.alive);
+      const rule = orders(owner).retreat;
+      const losing = rule === 'firstLoss' ? mine.length < startCount[side]! : rule === 'outgunned' ? sidePower(mine, theirs) * 2 < sidePower(theirs, mine) : false;
+      if (!losing) continue;
+      const to = retreatTarget(s, sector, owner);
+      if (!to) continue;
+      for (const u of mine) {
+        u.alive = false;
+        retreated.add(u.ship.id);
+        u.ship.q = to.q;
+        u.ship.r = to.r;
+      }
+      events.push({ kind: 'retreat', owner, ships: mine.map((u) => u.ship.id), q: to.q, r: to.r });
+      s.log.push({ round: s.round, text: `${ownerName(s, owner)} retreated ${mine.length === 1 ? 'a ship' : `${mine.length} ships`} from a ${sector.vp} VP sector.` });
+    }
   }
 
-  const dead = new Set(units.filter((u) => !u.alive).map((u) => u.ship.id));
+  const dead = new Set(units.filter((u) => !u.alive && !retreated.has(u.ship.id)).map((u) => u.ship.id));
   s.ships = s.ships.filter((x) => !dead.has(x.id));
   report.winner = sideAlive(0) && !sideAlive(1) ? defender : sideAlive(1) && !sideAlive(0) ? attacker : null;
   return { report, kills };
@@ -261,7 +315,7 @@ export function runCombatPhase(s: GameState): void {
     const owners = all.filter((o) => !isNpc(o) || !all.some((p) => !isNpc(p) && friendly(s, p, o)));
     if (owners.length !== 1 || isNpc(owners[0]!)) continue;
     const p = s.players.find((x) => x.id === owners[0]);
-    if (!p || p.discsOnTrack <= 0) continue;
+    if (!p || p.discsOnTrack <= 0 || !ordersOf(p).claim) continue;
     sector.owner = p.id;
     p.discsOnTrack -= 1;
     s.log.push({ round: s.round, text: `${p.name} took control of a ${sector.vp} VP sector after the fighting.` });

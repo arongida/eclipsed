@@ -9,7 +9,10 @@ import {
   TECH_DISCOUNT,
   TECH_TRACK_VP,
   activationsFor,
+  DEFAULT_ORDERS,
   ancientPartsProblem,
+  ordersOf,
+  type CombatOrders,
   blueprintProblem,
   blueprintStats,
   techCost,
@@ -384,5 +387,70 @@ export class SpeciesDialog extends Dialog {
       grid.append(card);
     }
     this.show();
+  }
+}
+
+/** Standing battle orders: battles run on their own at the end of the round. */
+export class OrdersDialog extends Dialog {
+  private orders: CombatOrders = { ...DEFAULT_ORDERS };
+
+  constructor(private send: (m: Move) => void) {
+    super('orders-dialog');
+    $('#orders-save', this.root).addEventListener('click', () => {
+      this.send({ type: 'setOrders', orders: this.orders });
+      this.close();
+    });
+  }
+
+  open(me: Player) {
+    this.orders = ordersOf(me);
+    this.render();
+    this.show();
+  }
+
+  private render() {
+    const groups: { key: keyof CombatOrders; title: string; options: [CombatOrders[keyof CombatOrders], string, string][] }[] = [
+      {
+        key: 'target',
+        title: 'Who your ships shoot',
+        options: [
+          ['smart', 'Smart', 'Finish off any ship a hit can destroy, otherwise the most valuable one.'],
+          ['weakest', 'Weakest first', 'The most damaged ship: thin out their numbers fast.'],
+          ['biggest', 'Biggest first', 'Always the most valuable ship, to break their main punch.'],
+        ],
+      },
+      {
+        key: 'retreat',
+        title: 'When to retreat',
+        options: [
+          ['never', 'Never', 'Fight to the last ship.'],
+          ['outgunned', 'When outgunned', 'Pull out after a round if the enemy is clearly stronger.'],
+          ['firstLoss', 'After the first loss', 'Pull out once you lose a ship.'],
+        ],
+      },
+      {
+        key: 'claim',
+        title: 'After the fighting',
+        options: [
+          [true, 'Take empty sectors', 'Ships alone in an empty sector take control of it (uses a disc).'],
+          [false, 'Leave them', 'Keep your discs; take sectors with Influence instead.'],
+        ],
+      },
+    ];
+    const box = $('#orders-groups', this.root);
+    box.replaceChildren();
+    for (const g of groups) {
+      const row = el('div', { className: 'seg' });
+      for (const [value, label, help] of g.options) {
+        const on = this.orders[g.key] === value;
+        const b = el('button', { type: 'button', className: on ? 'on' : '', title: help }, [el('b', {}, [label]), el('small', {}, [help])]);
+        b.addEventListener('click', () => {
+          (this.orders as unknown as Record<string, unknown>)[g.key] = value;
+          this.render();
+        });
+        row.append(b);
+      }
+      box.append(el('h3', {}, [g.title]), row);
+    }
   }
 }

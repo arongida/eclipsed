@@ -49,3 +49,12 @@ test('bot moves are parsed strictly', () => {
   assert.deepEqual(parseMove({ type: 'setAutopilot', on: false }), { type: 'setAutopilot', on: false });
   assert.equal(parseMove({ type: 'setAutopilot', on: 1 }), null);
 });
+
+test('combat orders are parsed strictly', () => {
+  assert.deepEqual(parseMove({ type: 'setOrders', orders: { target: 'weakest', retreat: 'outgunned', claim: false, x: 1 } }), {
+    type: 'setOrders',
+    orders: { target: 'weakest', retreat: 'outgunned', claim: false },
+  });
+  assert.equal(parseMove({ type: 'setOrders', orders: { target: 'weakest', retreat: 'sometimes', claim: false } }), null);
+  assert.equal(parseMove({ type: 'setOrders' }), null);
+});

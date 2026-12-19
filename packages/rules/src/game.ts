@@ -46,6 +46,7 @@ import {
   type Resource,
   type Ring,
   type Sector,
+  type CombatOrders,
 } from './types.js';
 
 /** Home sectors sit on ring II, spread out for the number of players. */
@@ -245,6 +246,8 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
       return addBot(s, playerId);
     case 'removeBot':
       return removeBot(s, playerId, move.playerId);
+    case 'setOrders':
+      return setOrders(s, playerId, move.orders);
     case 'setAutopilot':
       return setAutopilot(s, playerId, move.on === true);
     case 'setDiplomacy':
@@ -351,6 +354,17 @@ function removeBot(s: GameState, playerId: string, botId: string): string | null
     p.color = PLAYER_COLORS[seat] ?? 'red';
   });
   s.log.push({ round: 0, text: `${bot.name} left.` });
+  return null;
+}
+
+/** Standing combat orders: can be changed any time, they apply at the next battle. */
+function setOrders(s: GameState, playerId: string, orders: CombatOrders): string | null {
+  const me = findPlayer(s, playerId);
+  if (!me) return 'You are not in this game.';
+  if (!orders || !['smart', 'weakest', 'biggest'].includes(orders.target) || !['never', 'outgunned', 'firstLoss'].includes(orders.retreat) || typeof orders.claim !== 'boolean') {
+    return 'Unknown combat orders.';
+  }
+  me.orders = { target: orders.target, retreat: orders.retreat, claim: orders.claim };
   return null;
 }
 

@@ -44,6 +44,8 @@ export interface Player {
   bot?: boolean;
   /** A human seat the computer is playing for now (handy for testing, or when someone is away). */
   autopilot?: boolean;
+  /** Standing orders for battles, which are fought without anyone waiting. Missing: the defaults. */
+  orders?: CombatOrders;
   storage: Resources;
   /** Population cubes still on each track. Cubes on planets raise production. */
   populationOnTrack: Resources;
@@ -64,6 +66,19 @@ export interface Player {
   ancientParts: string[];
   /** Ambassadors received from other players: one VP each; each takes a reputation slot. */
   ambassadors: Ambassador[];
+}
+
+/**
+ * Combat runs on its own at the end of the round, so instead of stopping the game for
+ * every decision, each player sets standing orders that their fleets follow.
+ */
+export interface CombatOrders {
+  /** smart: finish off ships when a hit can, else the most valuable; weakest: the most damaged; biggest: the most valuable. */
+  target: 'smart' | 'weakest' | 'biggest';
+  /** never; outgunned: pull out when clearly losing; firstLoss: pull out once a ship is lost. */
+  retreat: 'never' | 'outgunned' | 'firstLoss';
+  /** Take control of an empty sector your ships hold alone after the fighting (it uses a disc). */
+  claim: boolean;
 }
 
 export interface Ambassador {
@@ -109,6 +124,8 @@ export interface BattleShip {
 
 export type BattleEvent =
   | { kind: 'round'; n: number }
+  /** Ships of `owner` pulled out to a neighbouring sector they control. */
+  | { kind: 'retreat'; owner: string; ships: string[]; q: number; r: number }
   | {
       kind: 'shot';
       shooter: string;
@@ -252,6 +269,7 @@ export type Move =
   | { type: 'addBot' }
   | { type: 'removeBot'; playerId: string }
   | { type: 'setAutopilot'; on: boolean }
+  | { type: 'setOrders'; orders: CombatOrders }
   | { type: 'proposeDiplomacy'; to: string; cube: Resource }
   | { type: 'answerDiplomacy'; from: string; accept: boolean; cube?: Resource }
   | { type: 'start' }

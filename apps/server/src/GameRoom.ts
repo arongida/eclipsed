@@ -233,6 +233,12 @@ export function parseMove(payload: unknown): Move | null {
       return { type: 'addBot' };
     case 'removeBot':
       return typeof m.playerId === 'string' && m.playerId.length < 64 ? { type: 'removeBot', playerId: m.playerId } : null;
+    case 'setOrders': {
+      const o = (m.orders ?? {}) as Record<string, unknown>;
+      const target = ['smart', 'weakest', 'biggest'].find((x) => x === o.target) as 'smart' | 'weakest' | 'biggest' | undefined;
+      const retreat = ['never', 'outgunned', 'firstLoss'].find((x) => x === o.retreat) as 'never' | 'outgunned' | 'firstLoss' | undefined;
+      return target && retreat && typeof o.claim === 'boolean' ? { type: 'setOrders', orders: { target, retreat, claim: o.claim } } : null;
+    }
     case 'setAutopilot':
       return typeof m.on === 'boolean' ? { type: 'setAutopilot', on: m.on } : null;
     case 'chooseSpecies':

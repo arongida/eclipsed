@@ -58,7 +58,7 @@ import {
   type ShipType,
   type StructureKind,
 } from '@eclipsed/rules';
-import { ResearchDialog, SPECIES_STYLE, SpeciesDialog, UpgradeDialog } from '../dialogs';
+import { OrdersDialog, ResearchDialog, SPECIES_STYLE, SpeciesDialog, UpgradeDialog } from '../dialogs';
 import type { GameConnection } from '../net';
 import { ACCENT, CENTER_FILL, DANGER, EDGE, FONT, INK, MUTED, PLAYER_COLORS, RESOURCE_COLORS, RESOURCE_CSS, SECTOR_FILL, WORMHOLE } from '../theme';
 
@@ -100,6 +100,7 @@ export class GameScene extends Phaser.Scene {
   private research!: ResearchDialog;
   private upgradeDialog!: UpgradeDialog;
   private speciesDialog!: SpeciesDialog;
+  private ordersDialog!: OrdersDialog;
   private seenBattles = '';
   /** Player we're choosing a cube to offer relations to. */
   private offerTo: string | null = null;
@@ -139,6 +140,7 @@ export class GameScene extends Phaser.Scene {
     this.research = new ResearchDialog((m) => this.send(m));
     this.upgradeDialog = new UpgradeDialog((m) => this.send(m));
     this.speciesDialog = new SpeciesDialog((m) => this.send(m));
+    this.ordersDialog = new OrdersDialog((m) => this.send(m));
 
     this.connection.onView((v) => {
       if (v.pending?.tileId !== this.view?.pending?.tileId) this.rotationIndex = 0;
@@ -838,6 +840,7 @@ export class GameScene extends Phaser.Scene {
     if (v.status !== 'lobby') tools.push({ label: 'Techs', onClick: () => me && this.research.open(v, me, canAct(v, me.id)), kind: me ? 'secondary' : 'disabled' });
     if (v.battles.length > 0) tools.push({ label: `Battles (${v.battles.length})`, onClick: () => this.playReplay(v.battles, 0), kind: 'secondary' });
     if (me) tools.push({ label: 'Notifications', onClick: () => this.openNotifications(v), kind: 'secondary' });
+    if (me && v.status === 'playing') tools.push({ label: 'Battle orders', onClick: () => this.ordersDialog.open(me), kind: 'secondary' });
     if (me && v.status === 'playing') {
       tools.push({ label: me.autopilot ? 'Autopilot: on' : 'Autopilot', onClick: () => this.send({ type: 'setAutopilot', on: !me.autopilot }), kind: me.autopilot ? 'primary' : 'secondary' });
     }
@@ -1449,11 +1452,53 @@ export class GameScene extends Phaser.Scene {
         roundText.setText(`Engagement round ${e.n}`);
         return;
       }
+      if (e.kind === 'retreat') {
+        dice.setText('Retreat!').setColor(ACCENT);
+        detail.setText(`${this.ownerLabel(e.owner)} pulls ${e.ships.length === 1 ? 'its ship' : `${e.ships.length} ships`} back to a sector they hold`);
+        for (const id of e.ships) {
+          const t = tokens.get(id);
+          if (!t || t.dead) continue;
+          t.dead = true;
+          t.label.setText(`${t.label.text} ↩`).setColor(ACCENT);
+          this.tweens.add({ targets: t.box, alpha: 0.3, x: t.box.x + (battle.sides[0]!.owner === e.owner ? -14 : 14), duration: 400 });
+        }
+        return;
+      }
       const shooterName = this.shipName(battle, e.shooter);
       for (const t of tokens.values()) if (!t.dead) t.box.setAlpha(1);
       tokens.get(e.shooter)?.box.setAlpha(0.6);
-      dice.setText(`🎲 ${e.roll}  ${e.hit ? (e.destroyed ? 'destroyed!' : 'hit') : 'miss'}`).setColor(e.hit ? (e.destroyed ? DANGER : ACCENT) : MUTED);
+      dice.setText(`${'⚀⚁⚂⚃⚄⚅'[e.roll - 1] ?? e.roll} ${e.roll}  ${e.hit ? (e.destroyed ? 'destroyed!' : 'hit') : 'miss'}`).setColor(e.hit ? (e.destroyed ? DANGER : ACCENT) : MUTED);
       detail.setText(e.hit && e.target ? `${shooterName} hits ${this.shipName(battle, e.target)} for ${e.damage}` : `${shooterName} misses`);
+      // A bolt from the shooter to its target (or off into space on a miss).
+      const from = tokens.get(e.shooter);
+      const to = e.target ? tokens.get(e.target) : undefined;
+      if (from) {
+        const fx0 = from.x + colW / 6, fy0 = from.y + 26;
+        const tx1 = to ? to.x + colW / 6 : fx0 + (from.x < left + W / 2 ? 120 : -120);
+        const ty1 = to ? to.y + 26 : fy0 - 40;
+        const bolt = this.add.graphics();
+        this.overlay.add(bolt);
+        const color = this.ownerColor(battle.sides.find((sd) => sd.ships.some((x) => x.id === e.shooter))?.owner ?? '');
+        const p = { t: 0 };
+        this.tweens.add({
+          targets: p,
+          t: 1,
+          duration: 220,
+          onUpdate: () => {
+            const hx = fx0 + (tx1 - fx0) * p.t, hy = fy0 + (ty1 - fy0) * p.t;
+            const tx = fx0 + (tx1 - fx0) * Math.max(0, p.t - 0.35), ty = fy0 + (ty1 - fy0) * Math.max(0, p.t - 0.35);
+            bolt.clear().lineStyle(3, color, 1).lineBetween(tx, ty, hx, hy).fillStyle(0xffffff, 1).fillCircle(hx, hy, 2.5);
+          },
+          onComplete: () => {
+            bolt.destroy();
+            if (!e.hit || !to) return;
+            const dmg = this.add.text(tx1, ty1 - 6, `−${e.damage}`, { fontFamily: FONT, fontSize: '18px', fontStyle: 'bold', color: e.destroyed ? DANGER : ACCENT, stroke: '#05070d', strokeThickness: 4 }).setOrigin(0.5);
+            this.overlay.add(dmg);
+            this.tweens.add({ targets: dmg, y: ty1 - 34, alpha: 0, duration: 700, onComplete: () => dmg.destroy() });
+            this.tweens.add({ targets: to.box, x: to.box.x + 4, duration: 50, yoyo: true, repeat: 2 });
+          },
+        });
+      }
       if (e.hit && e.target) {
         const t = tokens.get(e.target);
         if (t) {
@@ -1468,7 +1513,7 @@ export class GameScene extends Phaser.Scene {
       }
     };
     this.replayTimer = this.time.addEvent({
-      delay: 450,
+      delay: 520,
       loop: true,
       callback: () => {
         if (i >= battle.events.length) finish();
