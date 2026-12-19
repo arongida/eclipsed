@@ -153,6 +153,7 @@ export function viewFor(state: GameState, playerId: string | null): PlayerView {
   const stackCounts = { 1: stacks[1].length, 2: stacks[2].length, 3: stacks[3].length };
   const view = structuredClone({ ...visible, stackCounts, techBagCount: techBag.length, you: playerId });
   if (state.status !== 'finished') {
+    delete view.scoreHistory;
     for (const p of view.players) {
       if (p.id === playerId) continue;
       p.reputation = p.reputation.map(() => 0);
@@ -1024,6 +1025,7 @@ function finishRound(s: GameState): void {
   s.upkeepPending = [];
   const draw = s.techBag.splice(0, TECH_ROUND_DRAW[s.players.length] ?? 4);
   s.techMarket = [...s.techMarket, ...draw].sort();
+  s.scoreHistory = [...(s.scoreHistory ?? []), scores(s)];
 
   if (s.round >= ROUNDS) {
     finish(s);

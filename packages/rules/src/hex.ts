@@ -53,6 +53,21 @@ export function hexToPixel(h: Hex, size: number): { x: number; y: number } {
   };
 }
 
+/** The hex under a pixel (the inverse of hexToPixel), rounded to the nearest hex. */
+export function pixelToHex(x: number, y: number, size: number): Hex {
+  const qf = ((Math.sqrt(3) / 3) * x - y / 3) / size;
+  const rf = ((2 / 3) * y) / size;
+  // Cube rounding: round all three coordinates, then fix the one that moved most.
+  const sf = -qf - rf;
+  let q = Math.round(qf);
+  let r = Math.round(rf);
+  const s = Math.round(sf);
+  const dq = Math.abs(q - qf), dr = Math.abs(r - rf), ds = Math.abs(s - sf);
+  if (dq > dr && dq > ds) q = -r - s;
+  else if (dr > ds) r = -q - s;
+  return { q: q + 0, r: r + 0 };
+}
+
 /** The six corners of a pointy-top hex centred at (x, y). */
 export function hexCorners(x: number, y: number, size: number): { x: number; y: number }[] {
   const corners: { x: number; y: number }[] = [];

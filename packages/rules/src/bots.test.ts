@@ -98,3 +98,15 @@ test('computer players finish whole games with every species, keeping cubes and 
     assert.ok(Math.max(...sc) >= 8, `someone should score something (${sc.join(', ')})`);
   }
 });
+
+test('score history: one entry per round, secret until the end', async () => {
+  const { viewFor } = await import('./game.js');
+  let s = botGame(['terran', 'vael'], 5);
+  s = runBots(s).state;
+  assert.equal(s.scoreHistory?.length, 8);
+  assert.deepEqual(s.scoreHistory![7], scores(s));
+  assert.ok(viewFor(s, 'host').scoreHistory);
+  const running = botGame(['terran', 'vael'], 6);
+  running.scoreHistory = [{ host: 3 }];
+  assert.equal(viewFor(running, 'host').scoreHistory, undefined);
+});

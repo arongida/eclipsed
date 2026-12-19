@@ -241,6 +241,11 @@ export interface GameState {
   proposals: DiplomacyProposal[];
   /** Who broke diplomatic relations last: -2 VP and no new relations. */
   traitor: string | null;
+  /**
+   * Everyone's score at the end of each round, for the end-of-game chart. Hidden until
+   * the game ends, because it includes secret reputation tiles. Missing in older saves.
+   */
+  scoreHistory?: Record<string, number>[];
   /** SECRET: seed for the deterministic random number generator. */
   rngSeed: number;
   log: LogEntry[];

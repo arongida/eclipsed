@@ -387,3 +387,13 @@ test('views hide the stacks and the seed', () => {
 test('same seed and moves give the same game', () => {
   assert.deepEqual(twoPlayerGame().stacks, twoPlayerGame().stacks);
 });
+
+test('pixelToHex finds the hex under a point, centre and near the edges', async () => {
+  const { hexToPixel, pixelToHex, hexesInRadius } = await import('./hex.js');
+  for (const h of hexesInRadius(3)) {
+    const c = hexToPixel(h, 40);
+    for (const [dx, dy] of [[0, 0], [15, 0], [-15, 0], [0, 20], [0, -20], [10, -15]]) {
+      assert.deepEqual(pixelToHex(c.x + dx!, c.y + dy!, 40), h);
+    }
+  }
+});

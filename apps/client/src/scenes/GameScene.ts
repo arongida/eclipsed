@@ -30,6 +30,8 @@ import {
   findPath,
   hexCorners,
   hexToPixel,
+  pixelToHex,
+  TECHS,
   incomePreview,
   influenceTargets,
   isNpc,
@@ -103,11 +105,14 @@ export class GameScene extends Phaser.Scene {
   private speciesDialog!: SpeciesDialog;
   private ordersDialog!: OrdersDialog;
   private seenBattles = '';
+  private summaryShown = false;
   /** Player we're choosing a cube to offer relations to. */
   private offerTo: string | null = null;
   /** Screen positions of things that move, recorded while drawing, so changes can be animated. */
   private anchors: Anchors = emptyAnchors();
   private fx!: Phaser.GameObjects.Container;
+  /** What's in the sector under the pointer. */
+  private tooltip!: Phaser.GameObjects.Container;
   private replayTimer: Phaser.Time.TimerEvent | null = null;
 
   constructor(
@@ -134,6 +139,9 @@ export class GameScene extends Phaser.Scene {
     this.popup = this.add.container(0, 0).setDepth(5);
     this.overlay = this.add.container(0, 0).setDepth(8);
     this.fx = this.add.container(0, 0).setDepth(7);
+    this.tooltip = this.add.container(0, 0).setDepth(9).setVisible(false);
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.hover(p.x, p.y));
+    this.input.on('gameout', () => this.tooltip.setVisible(false));
     this.toast = this.add
       .text(0, 0, '', { fontFamily: FONT, fontSize: '15px', color: '#05070d', backgroundColor: DANGER, padding: { x: 12, y: 8 } })
       .setDepth(10)
@@ -158,6 +166,10 @@ export class GameScene extends Phaser.Scene {
       }
       this.redraw();
       if (previous) this.animateChanges(previous, v);
+      if (v.status === 'finished' && previous?.status !== 'finished' && !this.summaryShown) {
+        this.summaryShown = true;
+        this.time.delayedCall(previous ? 1500 : 300, () => this.showSummary(v));
+      }
     });
     this.connection.onError((message) => this.showToast(message));
     this.scale.on('resize', () => this.redraw());
@@ -831,6 +843,7 @@ export class GameScene extends Phaser.Scene {
         const b = breakdown[p.id]!;
         return `${p.name}: ${b.total} VP  (${b.sectors} + ${b.reputation} + ${b.techs} + ${b.discoveries} + ${b.monoliths} + ${b.diplomacy})`;
       })].join('\n'), 13, INK);
+      buttonRow([{ label: 'Game summary', onClick: () => this.showSummary(v) }]);
     }
 
     // Always-available tools.
@@ -1121,6 +1134,73 @@ export class GameScene extends Phaser.Scene {
     this.send({ type: 'placeSector', rotation: p.rotations[this.rotationIndex % p.rotations.length] ?? 0, takeControl });
   }
 
+  // ---- Hover info ----------------------------------------------------------------------
+
+  /** Show what's in the sector under the pointer: owner, planets, ships and their stats. */
+  private hover(px: number, py: number) {
+    const v = this.view;
+    const busy = this.overlay.length > 0 || this.popup.length > 0;
+    if (!v || v.status === 'lobby' || busy || px > this.scale.width - PANEL_WIDTH) {
+      this.tooltip.setVisible(false);
+      return;
+    }
+    const h = pixelToHex(px - this.origin.x, py - this.origin.y, this.size);
+    const sector = v.sectors.find((x) => x.q === h.q && x.r === h.r);
+    if (!sector) {
+      this.tooltip.setVisible(false);
+      return;
+    }
+    const lines = this.describeSector(v, sector);
+    this.tooltip.removeAll(true);
+    const text = this.add.text(10, 8, lines.join('\n'), { fontFamily: FONT, fontSize: '12px', color: INK, lineSpacing: 3, wordWrap: { width: 280 } });
+    const bg = this.add.graphics();
+    bg.fillStyle(0x05070d, 0.94).fillRoundedRect(0, 0, text.width + 20, text.height + 16, 8);
+    bg.lineStyle(1, EDGE).strokeRoundedRect(0, 0, text.width + 20, text.height + 16, 8);
+    this.tooltip.add([bg, text]);
+    // Keep it on the board, beside the pointer.
+    const w = text.width + 20, hgt = text.height + 16;
+    const boardW = this.scale.width - PANEL_WIDTH;
+    const x = px + 18 + w > boardW ? px - 18 - w : px + 18;
+    const y = Math.min(Math.max(8, py - hgt / 2), this.scale.height - hgt - 8);
+    this.tooltip.setPosition(x, y).setVisible(true);
+  }
+
+  private describeSector(v: PlayerView, s: Sector): string[] {
+    const owner = v.players.find((p) => p.id === s.owner);
+    const lines: string[] = [];
+    const what = s.kind === 'center' ? 'Galactic Center' : s.kind === 'home' ? `${owner?.name ?? 'A'}'s home` : `Ring ${roman(ringOf(s))} sector`;
+    lines.push(`${what} · ${s.vp} VP · ${owner ? `held by ${owner.name}` : 'unclaimed'}`);
+    if (s.planets.length) {
+      lines.push(
+        'Planets: ' +
+          s.planets
+            .map((p) => {
+              const kind = p.type === 'orbital' ? 'Orbital (money/science)' : `${p.advanced ? 'advanced ' : ''}${p.type}`;
+              const need = p.advanced && p.type !== 'wild' && p.type !== 'orbital' ? ` (needs ${TECHS[ADVANCED_PLANET_TECH[p.type]]?.name ?? 'a tech'})` : '';
+              return `${kind}${need}${p.cube ? ' ■' : ''}`;
+            })
+            .join(', '),
+      );
+    }
+    for (const k of s.structures) lines.push(k === 'monolith' ? 'Monolith: 3 VP at the end' : 'Orbital: one more population square');
+    if (s.discovery) lines.push('A face-down discovery waits here');
+    const ships = shipsAt(v, s);
+    const groups = new Map<string, Ship[]>();
+    for (const x of ships) groups.set(`${x.owner}|${x.type ?? x.owner}`, [...(groups.get(`${x.owner}|${x.type ?? x.owner}`) ?? []), x]);
+    for (const list of groups.values()) {
+      const x = list[0]!;
+      const who = isNpc(x.owner) ? '' : `${this.ownerLabel(x.owner)}: `;
+      const player = v.players.find((p) => p.id === x.owner);
+      const name = isNpc(x.owner) ? NPC_STATS[x.owner].name : SHIP_CLASSES[x.type!].name;
+      const st = isNpc(x.owner) ? NPC_STATS[x.owner] : player && x.type ? blueprintStats(x.type, player.blueprints[x.type]) : null;
+      const stats = st
+        ? ` (${[`init ${st.initiative}`, `hull ${st.hull}`, st.computer ? `+${st.computer} hit` : '', st.shield ? `−${st.shield} shield` : '', `guns ${st.cannons.join('+') || 'none'}`].filter(Boolean).join(', ')})`
+        : '';
+      lines.push(`${who}${list.length > 1 ? `${list.length} × ` : ''}${name}${stats}`);
+    }
+    return lines;
+  }
+
   // ---- Animations ------------------------------------------------------------------------
 
   /**
@@ -1357,6 +1437,115 @@ export class GameScene extends Phaser.Scene {
     ring.lineStyle(2, 0xffffff, 0.9).strokeCircle(0, 0, 8);
     this.fx.add(ring);
     this.tweens.add({ targets: ring, scale: 2.4, alpha: 0, duration: 420, ease: 'Cubic.easeOut', onComplete: () => ring.destroy() });
+  }
+
+  // ---- End of game ---------------------------------------------------------------------
+
+  /** Winner, VP round by round as a chart, where each player's points came from, and a few highlights. */
+  private showSummary(v: PlayerView) {
+    this.closeReplay();
+    sound.play('round');
+    const boardWidth = Math.max(320, this.scale.width - PANEL_WIDTH);
+    const W = Math.min(720, boardWidth - 24);
+    const H = Math.min(560, this.scale.height - 24);
+    const left = (boardWidth - W) / 2;
+    const top = (this.scale.height - H) / 2;
+    const shade = this.add.graphics().fillStyle(0x05070d, 0.75).fillRect(0, 0, this.scale.width, this.scale.height);
+    shade.setInteractive(new Phaser.Geom.Rectangle(0, 0, this.scale.width, this.scale.height), Phaser.Geom.Rectangle.Contains);
+    const box = this.add.graphics();
+    box.fillStyle(0x0b1120, 0.98).fillRoundedRect(left, top, W, H, 12);
+    box.lineStyle(2, 0xe8c547, 0.8).strokeRoundedRect(left, top, W, H, 12);
+    this.overlay.add([shade, box]);
+
+    const names = v.players.filter((p) => v.winnerIds.includes(p.id)).map((p) => p.name);
+    const title = this.add.text(left + W / 2, top + 30, `${names.join(' and ')} win${names.length === 1 ? 's' : ''}!`, { fontFamily: FONT, fontSize: '30px', color: ACCENT, fontStyle: 'bold' }).setOrigin(0.5);
+    this.overlay.add(title);
+    this.tweens.add({ targets: title, scale: { from: 0.6, to: 1 }, duration: 500, ease: 'Back.easeOut' });
+
+    // VP after each round, one line per player.
+    const history = v.scoreHistory ?? [];
+    const cx = left + 50, cy = top + 70, cw = W - 80, ch = 190;
+    const g = this.add.graphics();
+    this.overlay.add(g);
+    const max = Math.max(5, ...history.flatMap((h) => Object.values(h)));
+    g.lineStyle(1, EDGE, 1).strokeRect(cx, cy, cw, ch);
+    for (let vp = 0; vp <= max; vp += Math.max(1, Math.ceil(max / 5))) {
+      const y = cy + ch - (vp / max) * ch;
+      g.lineStyle(1, 0x1a2338, 1).lineBetween(cx, y, cx + cw, y);
+      this.overlay.add(this.add.text(cx - 8, y, `${vp}`, { fontFamily: FONT, fontSize: '11px', color: MUTED }).setOrigin(1, 0.5));
+    }
+    const n = Math.max(1, history.length);
+    for (let i = 0; i < n; i++) {
+      this.overlay.add(this.add.text(cx + (cw * (i + 0.5)) / n, cy + ch + 10, `R${i + 1}`, { fontFamily: FONT, fontSize: '11px', color: MUTED }).setOrigin(0.5, 0));
+    }
+    if (history.length === 0) {
+      this.overlay.add(this.add.text(cx + cw / 2, cy + ch / 2, 'No round-by-round scores for this game.', { fontFamily: FONT, fontSize: '13px', color: MUTED }).setOrigin(0.5));
+    }
+    v.players.forEach((p, pi) => {
+      const pts = history.map((h, i) => ({ x: cx + (cw * (i + 0.5)) / n, y: cy + ch - ((h[p.id] ?? 0) / max) * ch }));
+      if (pts.length === 0) return;
+      const line = this.add.graphics();
+      this.overlay.add(line);
+      // Draw the line in over a moment, players one after another.
+      const prog = { t: 0 };
+      this.tweens.add({
+        targets: prog,
+        t: 1,
+        delay: 300 + pi * 250,
+        duration: 900,
+        onUpdate: () => {
+          const upto = prog.t * (pts.length - 1);
+          line.clear().lineStyle(3, PLAYER_COLORS[p.color], 1);
+          line.beginPath().moveTo(pts[0]!.x, pts[0]!.y);
+          for (let i = 1; i <= Math.floor(upto); i++) line.lineTo(pts[i]!.x, pts[i]!.y);
+          const k = Math.floor(upto);
+          if (k < pts.length - 1) {
+            const f = upto - k;
+            line.lineTo(pts[k]!.x + (pts[k + 1]!.x - pts[k]!.x) * f, pts[k]!.y + (pts[k + 1]!.y - pts[k]!.y) * f);
+          }
+          line.strokePath();
+          for (let i = 0; i <= Math.floor(upto); i++) line.fillStyle(PLAYER_COLORS[p.color], 1).fillCircle(pts[i]!.x, pts[i]!.y, 3.5);
+        },
+      });
+    });
+
+    // Where the points came from.
+    const breakdown = scoreBreakdown(v);
+    const rows = [...v.players].sort((a, b) => (breakdown[b.id]?.total ?? 0) - (breakdown[a.id]?.total ?? 0));
+    const heads = ['', 'Sectors', 'Rep.', 'Techs', 'Disc.', 'Monol.', 'Dipl.', 'Total'];
+    const colX = (i: number) => left + 24 + (i === 0 ? 0 : 150 + (i - 1) * ((W - 190) / 7));
+    let y = cy + ch + 38;
+    heads.forEach((hd, i) => this.overlay.add(this.add.text(colX(i), y, hd, { fontFamily: FONT, fontSize: '12px', color: MUTED })));
+    y += 20;
+    for (const p of rows) {
+      const b = breakdown[p.id]!;
+      this.overlay.add(this.add.graphics().fillStyle(PLAYER_COLORS[p.color], 1).fillCircle(colX(0) + 6, y + 8, 6));
+      this.overlay.add(this.add.text(colX(0) + 18, y, p.name, { fontFamily: FONT, fontSize: '14px', color: INK, fontStyle: v.winnerIds.includes(p.id) ? 'bold' : 'normal' }));
+      [b.sectors, b.reputation, b.techs, b.discoveries, b.monoliths, b.diplomacy, b.total].forEach((x, i) =>
+        this.overlay.add(this.add.text(colX(i + 1), y, `${x}`, { fontFamily: FONT, fontSize: '14px', color: i === 6 ? ACCENT : INK, fontStyle: i === 6 ? 'bold' : 'normal' })),
+      );
+      y += 22;
+    }
+
+    // A few highlights from the log.
+    const count = (re: RegExp, who: string) => v.log.filter((l) => re.test(l.text) && l.text.startsWith(who)).length;
+    const most = (re: RegExp, label: string) => {
+      const ranked = v.players.map((p) => ({ p, n: count(re, p.name) })).sort((a, b) => b.n - a.n);
+      return ranked[0] && ranked[0].n > 0 ? `${label}: ${ranked[0].p.name} (${ranked[0].n})` : null;
+    };
+    const wins = v.players.map((p) => ({ p, n: v.log.filter((l) => l.text.startsWith('Battle:') && l.text.includes(`${p.name} won`)).length })).sort((a, b) => b.n - a.n)[0];
+    const highlights = [
+      most(/ explored /, 'Most explored'),
+      most(/ researched /, 'Most research'),
+      wins && wins.n > 0 ? `Most battles won: ${wins.p.name} (${wins.n})` : null,
+    ].filter(Boolean);
+    if (highlights.length) {
+      this.overlay.add(this.add.text(left + 24, y + 8, highlights.join('   ·   '), { fontFamily: FONT, fontSize: '12px', color: MUTED, wordWrap: { width: W - 48 } }));
+    }
+
+    const close = this.add.text(left + W - 24, top + H - 20, 'Close', { fontFamily: FONT, fontSize: '14px', fontStyle: 'bold', color: INK, backgroundColor: '#1a2338', padding: { x: 12, y: 7 } }).setOrigin(1, 1).setInteractive({ useHandCursor: true });
+    close.on('pointerdown', () => this.closeReplay());
+    this.overlay.add(close);
   }
 
   // ---- Battle replay -------------------------------------------------------------------
