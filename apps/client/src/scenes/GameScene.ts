@@ -66,6 +66,8 @@ import type { GameConnection } from '../net';
 import { ACCENT, CENTER_FILL, DANGER, EDGE, FONT, INK, MUTED, PLAYER_COLORS, RESOURCE_COLORS, RESOURCE_CSS, SECTOR_FILL, WORMHOLE } from '../theme';
 
 const PANEL_WIDTH = 340;
+/** Below this width the panel and the map take turns on screen. */
+const NARROW = 720;
 const NPC_COLOR = 0x9aa3b5;
 
 type Buildable = ShipType | StructureKind;
@@ -113,6 +115,20 @@ export class GameScene extends Phaser.Scene {
   private fx!: Phaser.GameObjects.Container;
   /** What's in the sector under the pointer. */
   private tooltip!: Phaser.GameObjects.Container;
+  private panelBg!: Phaser.GameObjects.Graphics;
+  private controls!: Phaser.GameObjects.Container;
+  /** Map zoom (1 = fit everything) and pan, in pixels. */
+  private zoom = 1;
+  private pan = { x: 0, y: 0 };
+  private base = { size: 40, origin: { x: 0, y: 0 }, center: { x: 0, y: 0 } };
+  private panelScroll = 0;
+  private panelContent = 0;
+  /** On narrow screens the panel and the map take turns. */
+  private panelOpen = false;
+  /** A drag in progress (map pan or panel scroll), and whether the last press turned into one. */
+  private drag: { x: number; y: number; area: 'board' | 'panel'; pinch: number | null } | null = null;
+  private dragging = false;
+  private dragged = false;
   private replayTimer: Phaser.Time.TimerEvent | null = null;
 
   constructor(
@@ -135,12 +151,21 @@ export class GameScene extends Phaser.Scene {
     }
     this.background = this.add.image(0, 0, 'background').setOrigin(0.5);
     this.board = this.add.container(0, 0);
+    this.panelBg = this.add.graphics();
     this.panel = this.add.container(0, 0);
+    this.controls = this.add.container(0, 0).setDepth(6);
     this.popup = this.add.container(0, 0).setDepth(5);
     this.overlay = this.add.container(0, 0).setDepth(8);
     this.fx = this.add.container(0, 0).setDepth(7);
     this.tooltip = this.add.container(0, 0).setDepth(9).setVisible(false);
-    this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.hover(p.x, p.y));
+    this.input.addPointer(1);
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
+      this.dragMove(p);
+      this.hover(p.x, p.y);
+    });
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.dragStart(p));
+    this.input.on('pointerup', () => this.dragEnd());
+    this.input.on('wheel', (p: Phaser.Input.Pointer, _o: unknown, _dx: number, dy: number) => this.wheel(p, dy));
     this.input.on('gameout', () => this.tooltip.setVisible(false));
     this.toast = this.add
       .text(0, 0, '', { fontFamily: FONT, fontSize: '15px', color: '#05070d', backgroundColor: DANGER, padding: { x: 12, y: 8 } })
@@ -203,9 +228,24 @@ export class GameScene extends Phaser.Scene {
     this.panel.removeAll(true);
     this.popup.removeAll(true);
     if (!this.view) return;
-    const boardWidth = Math.max(240, width - PANEL_WIDTH);
-    this.drawBoard(this.view, boardWidth, height);
-    this.drawPanel(this.view, boardWidth, height);
+    this.panelBg.clear();
+    this.controls.removeAll(true);
+    const boardWidth = this.boardWidth();
+    const showBoard = !this.isNarrow() || !this.panelOpen;
+    if (showBoard) this.drawBoard(this.view, boardWidth, height);
+    if (this.panelW() > 0) this.drawPanel(this.view, width - this.panelW(), height);
+    this.panel.y = -this.panelScroll;
+    // Panel anchors were recorded in the panel's own coordinates: move them to the screen.
+    const up = (pt: Point) => ({ x: pt.x, y: pt.y - this.panelScroll });
+    for (const r of RESOURCES) {
+      this.anchors.track[r] = this.anchors.track[r].map(up);
+      const st = this.anchors.storage[r];
+      if (st) this.anchors.storage[r] = up(st);
+    }
+    this.anchors.discs = this.anchors.discs.map(up);
+    if (this.anchors.actions) this.anchors.actions = up(this.anchors.actions);
+    if (this.anchors.discoveryCard) this.anchors.discoveryCard = up(this.anchors.discoveryCard);
+    this.drawViewControls(boardWidth, height, showBoard);
   }
 
   /** Cover the screen with the nebula, scaled by whole pixels so it stays crisp. */
@@ -401,8 +441,145 @@ export class GameScene extends Phaser.Scene {
     const minY = Math.min(...unit.map((p) => p.y)) - 1;
     const maxY = Math.max(...unit.map((p) => p.y)) + 1;
     const margin = 24;
-    this.size = Math.min((width - margin * 2) / (maxX - minX), (height - margin * 2) / (maxY - minY), 92);
-    this.origin = { x: width / 2 - ((minX + maxX) / 2) * this.size, y: height / 2 - ((minY + maxY) / 2) * this.size };
+    const size = Math.min((width - margin * 2) / (maxX - minX), (height - margin * 2) / (maxY - minY), 92);
+    const center = { x: width / 2, y: height / 2 };
+    this.base = { size, center, origin: { x: center.x - ((minX + maxX) / 2) * size, y: center.y - ((minY + maxY) / 2) * size } };
+    this.applyView();
+  }
+
+  /** Size and origin from the fitted view, the zoom and the pan. */
+  private applyView() {
+    const { size, origin, center } = this.base;
+    this.size = size * this.zoom;
+    this.origin = { x: center.x + (origin.x - center.x) * this.zoom + this.pan.x, y: center.y + (origin.y - center.y) * this.zoom + this.pan.y };
+  }
+
+  // ---- Zoom, pan and scrolling ---------------------------------------------------------
+
+  private isNarrow() {
+    return this.scale.width < NARROW;
+  }
+
+  /** Width of the side panel on screen (on a narrow screen: all or nothing). */
+  private panelW() {
+    if (this.isNarrow()) return this.panelOpen ? this.scale.width : 0;
+    return PANEL_WIDTH;
+  }
+
+  /** Width of the map area. */
+  private boardWidth() {
+    return this.isNarrow() ? this.scale.width : Math.max(240, this.scale.width - PANEL_WIDTH);
+  }
+
+  private overPanel(x: number) {
+    return this.panelW() > 0 && x >= this.scale.width - this.panelW();
+  }
+
+  /** Zoom the map by `factor`, keeping the point (px, py) where it is. */
+  private zoomAt(px: number, py: number, factor: number) {
+    const next = Math.min(4, Math.max(1, this.zoom * factor));
+    if (next === this.zoom) return;
+    const wx = (px - this.origin.x) / this.size;
+    const wy = (py - this.origin.y) / this.size;
+    this.zoom = next;
+    this.pan = { x: 0, y: 0 };
+    this.applyView();
+    // Shift so the same map point is under the pointer again.
+    this.pan = { x: px - (this.origin.x + wx * this.size), y: py - (this.origin.y + wy * this.size) };
+    if (this.zoom === 1) this.pan = { x: 0, y: 0 };
+    this.redraw();
+  }
+
+  private wheel(p: Phaser.Input.Pointer, dy: number) {
+    if (this.overlay.length > 0) return;
+    if (this.overPanel(p.x)) {
+      this.panelScroll = Math.max(0, Math.min(this.panelScroll + dy, this.panelContent - this.scale.height));
+      this.panel.y = -this.panelScroll;
+      return;
+    }
+    this.zoomAt(p.x, p.y, dy < 0 ? 1.15 : 1 / 1.15);
+  }
+
+  private dragStart(p: Phaser.Input.Pointer) {
+    this.dragged = false;
+    if (this.overlay.length > 0) return;
+    const p1 = this.input.pointer1, p2 = this.input.pointer2;
+    const pinch = p1.isDown && p2.isDown ? Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y) : null;
+    this.drag = { x: p.x, y: p.y, area: this.overPanel(p.x) ? 'panel' : 'board', pinch };
+  }
+
+  private dragMove(p: Phaser.Input.Pointer) {
+    if (!this.drag || !p.isDown) return;
+    const p1 = this.input.pointer1, p2 = this.input.pointer2;
+    if (this.drag.area === 'board' && p1.isDown && p2.isDown) {
+      // Two fingers: pinch to zoom around their midpoint.
+      const d = Phaser.Math.Distance.Between(p1.x, p1.y, p2.x, p2.y);
+      if (this.drag.pinch) this.zoomAt((p1.x + p2.x) / 2, (p1.y + p2.y) / 2, d / this.drag.pinch);
+      this.drag.pinch = d;
+      this.dragging = this.dragged = true;
+      return;
+    }
+    const dx = p.x - this.drag.x, dy = p.y - this.drag.y;
+    if (!this.dragging && Math.hypot(dx, dy) < 8) return;
+    this.dragging = this.dragged = true;
+    this.tooltip.setVisible(false);
+    if (this.drag.area === 'panel') {
+      this.panel.y = -Math.max(0, Math.min(this.panelScroll - dy, this.panelContent - this.scale.height));
+    } else if (this.zoom > 1) {
+      this.board.setPosition(dx, dy);
+    }
+  }
+
+  private dragEnd() {
+    if (this.drag && this.dragging) {
+      if (this.drag.area === 'panel') {
+        this.panelScroll = -this.panel.y;
+      } else if (this.zoom > 1) {
+        this.pan = { x: this.pan.x + this.board.x, y: this.pan.y + this.board.y };
+        this.board.setPosition(0, 0);
+        this.applyView();
+        this.redraw();
+      }
+    }
+    this.drag = null;
+    this.dragging = false;
+  }
+
+  /** Zoom buttons on the map, and the map/panel switch on narrow screens. */
+  private drawViewControls(boardWidth: number, height: number, showBoard: boolean) {
+    const btn = (x: number, y: number, label: string, onClick: () => void) => {
+      const b = this.add.text(x, y, label, { fontFamily: FONT, fontSize: '15px', fontStyle: 'bold', color: INK, backgroundColor: '#1a2338', padding: { x: 10, y: 6 } }).setInteractive({ useHandCursor: true });
+      b.on('pointerup', () => {
+        if (this.dragged) return;
+        sound.play('click');
+        onClick();
+      });
+      this.controls.add(b);
+      return b;
+    };
+    if (showBoard && this.view?.status !== 'lobby') {
+      let x = 12;
+      for (const [label, fn] of [
+        ['+', () => this.zoomAt(boardWidth / 2, height / 2, 1.3)],
+        ['−', () => this.zoomAt(boardWidth / 2, height / 2, 1 / 1.3)],
+        ['Fit', () => { this.zoom = 1; this.pan = { x: 0, y: 0 }; this.redraw(); }],
+      ] as [string, () => void][]) {
+        const b = btn(x, height - 44, label, fn);
+        x += b.width + 6;
+      }
+    }
+    if (this.isNarrow()) {
+      const b = btn(0, 10, this.panelOpen ? '◀ Map' : 'Panel ▶', () => {
+        this.panelOpen = !this.panelOpen;
+        this.panelScroll = 0;
+        this.redraw();
+      });
+      b.setX(this.scale.width - b.width - 10);
+      if (!this.panelOpen && this.view && (canAct(this.view, this.view.you ?? '') || canReact(this.view, this.view.you ?? ''))) {
+        b.setBackgroundColor(ACCENT).setColor('#05070d').setText('Your turn ▶');
+        b.setX(this.scale.width - b.width - 10);
+      }
+    }
   }
 
   private drawZone(z: Hex, onClick: () => void) {
@@ -423,7 +600,9 @@ export class GameScene extends Phaser.Scene {
     const hit = this.add.zone(x, y, size * 2, size * 2);
     hit.setInteractive(new Phaser.Geom.Polygon(hexCorners(size, size, size)), Phaser.Geom.Polygon.Contains);
     hit.input!.cursor = 'pointer';
-    hit.on('pointerdown', onClick);
+    hit.on('pointerup', () => {
+      if (!this.dragged) onClick();
+    });
     if (hover) {
       hit.on('pointerover', () => hover.setScale(1.04));
       hit.on('pointerout', () => hover.setScale(1));
@@ -578,7 +757,9 @@ export class GameScene extends Phaser.Scene {
       if (canSettle) {
         g.lineStyle(2, 0xffffff, 1).strokeCircle(0, 0, radius + 3);
         const hit = this.add.zone(px, py, radius * 2.8, radius * 2.8).setInteractive({ useHandCursor: true });
-        hit.on('pointerdown', () => this.settle(s, i, planet, px, py));
+        hit.on('pointerup', () => {
+          if (!this.dragged) this.settle(s, i, planet, px, py);
+        });
         this.board.add(hit);
       }
     });
@@ -615,7 +796,7 @@ export class GameScene extends Phaser.Scene {
     const { x, y } = this.toScreen(sector);
     const w = 250;
     const h = 128;
-    const left = Math.min(Math.max(8, x - w / 2), this.scale.width - PANEL_WIDTH - w - 8);
+    const left = Math.min(Math.max(8, x - w / 2), this.boardWidth() - w - 8);
     const top = Math.min(y + this.size * 0.6, this.scale.height - h - 8);
     this.popup.removeAll(true);
     const bg = this.add.graphics();
@@ -647,12 +828,12 @@ export class GameScene extends Phaser.Scene {
 
   private drawPanel(v: PlayerView, left: number, height: number) {
     const x = left + 18;
-    const w = PANEL_WIDTH - 36;
-    let y = 18;
-    const bg = this.add.graphics();
-    bg.fillStyle(0x0b1120, 0.94).fillRect(left, 0, PANEL_WIDTH, height);
-    bg.lineStyle(1, EDGE).lineBetween(left, 0, left, height);
-    this.panel.add(bg);
+    const w = this.panelW() - 36;
+    let y = 18 + (this.isNarrow() ? 40 : 0);
+    // The background stays put while the panel's contents scroll.
+    this.panelBg.clear();
+    this.panelBg.fillStyle(0x0b1120, 0.94).fillRect(left, 0, this.panelW(), height);
+    this.panelBg.lineStyle(1, EDGE).lineBetween(left, 0, left, height);
 
     const text = (t: string, size = 14, color = INK, bold = false) => {
       const obj = this.add.text(x, y, t, { fontFamily: FONT, fontSize: `${size}px`, color, fontStyle: bold ? 'bold' : 'normal', wordWrap: { width: w } });
@@ -862,10 +1043,10 @@ export class GameScene extends Phaser.Scene {
     if (tools.length) buttonRow(tools);
 
     text('Log', 12, MUTED, true);
-    for (const entry of v.log.slice(-14).reverse()) {
-      if (y > height - 30) break;
-      text(entry.text, 12, MUTED);
-    }
+    for (const entry of v.log.slice(-30).reverse()) text(entry.text, 12, MUTED);
+    // The panel scrolls (wheel or drag) when it's taller than the screen.
+    this.panelContent = y + 12;
+    this.panelScroll = Math.max(0, Math.min(this.panelScroll, this.panelContent - height));
   }
 
   /**
@@ -1140,7 +1321,7 @@ export class GameScene extends Phaser.Scene {
   private hover(px: number, py: number) {
     const v = this.view;
     const busy = this.overlay.length > 0 || this.popup.length > 0;
-    if (!v || v.status === 'lobby' || busy || px > this.scale.width - PANEL_WIDTH) {
+    if (!v || v.status === 'lobby' || busy || this.dragging || px > this.boardWidth()) {
       this.tooltip.setVisible(false);
       return;
     }
@@ -1159,7 +1340,7 @@ export class GameScene extends Phaser.Scene {
     this.tooltip.add([bg, text]);
     // Keep it on the board, beside the pointer.
     const w = text.width + 20, hgt = text.height + 16;
-    const boardW = this.scale.width - PANEL_WIDTH;
+    const boardW = this.boardWidth();
     const x = px + 18 + w > boardW ? px - 18 - w : px + 18;
     const y = Math.min(Math.max(8, py - hgt / 2), this.scale.height - hgt - 8);
     this.tooltip.setPosition(x, y).setVisible(true);
@@ -1296,7 +1477,7 @@ export class GameScene extends Phaser.Scene {
       if (now?.discovery) continue;
       const from = this.anchors.sectors.get(`${sec.q},${sec.r}`);
       if (!from) continue;
-      const to = this.anchors.discoveryCard ?? { x: this.scale.width - PANEL_WIDTH / 2, y: 40 };
+      const to = this.anchors.discoveryCard ?? { x: this.scale.width - this.panelW() / 2, y: 40 };
       const token = this.add.image(0, 0, 'discovery').setScale(2.4);
       this.fly(token, from, to, stagger(), 900, 0xe8c547, 'discovery');
     }
@@ -1331,7 +1512,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private banner(message: string, color = ACCENT) {
-    const boardWidth = Math.max(240, this.scale.width - PANEL_WIDTH);
+    const boardWidth = this.boardWidth();
     const y = 70;
     const t = this.add.text(0, y, message, { fontFamily: FONT, fontSize: '30px', color, fontStyle: 'bold', stroke: '#05070d', strokeThickness: 6 }).setOrigin(0.5);
     const band = this.add.graphics();
@@ -1445,7 +1626,7 @@ export class GameScene extends Phaser.Scene {
   private showSummary(v: PlayerView) {
     this.closeReplay();
     sound.play('round');
-    const boardWidth = Math.max(320, this.scale.width - PANEL_WIDTH);
+    const boardWidth = this.boardWidth();
     const W = Math.min(720, boardWidth - 24);
     const H = Math.min(560, this.scale.height - 24);
     const left = (boardWidth - W) / 2;
@@ -1571,7 +1752,7 @@ export class GameScene extends Phaser.Scene {
     this.closeReplay();
     const battle = battles[index];
     if (!battle) return;
-    const boardWidth = Math.max(240, this.scale.width - PANEL_WIDTH);
+    const boardWidth = this.boardWidth();
     const W = Math.min(620, boardWidth - 20);
     const H = 400;
     const left = (boardWidth - W) / 2;
@@ -1755,7 +1936,8 @@ export class GameScene extends Phaser.Scene {
     });
     if (kind !== 'disabled') {
       b.setInteractive({ useHandCursor: true });
-      b.on('pointerdown', () => {
+      b.on('pointerup', () => {
+        if (this.dragged) return;
         sound.play('click');
         onClick();
       });
