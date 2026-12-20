@@ -19,17 +19,20 @@ class SoundBoard {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   muted = readMuted();
+  private logged = false;
 
   constructor() {
     // Browsers only allow audio after a user gesture. Listen to every kind Safari and
     // others accept, and keep listening: the context can be interrupted later on iOS.
+    // Only events Safari counts as a real click: an audio engine made on pointerdown
+    // there can say "running" and still stay silent.
     const unlock = () => this.unlock();
-    for (const type of ['pointerdown', 'pointerup', 'mousedown', 'touchend', 'click', 'keydown']) {
+    for (const type of ['click', 'touchend', 'keydown']) {
       window.addEventListener(type, unlock, { capture: true, passive: true });
     }
-    // iOS 16.4+: play even with the ring/silent switch on, like a game or video would.
+    // iPhone/iPad (16.4+): play even with the ring/silent switch on, like a game or video.
     const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
-    if (session) {
+    if (session && navigator.maxTouchPoints > 0) {
       try {
         session.type = 'playback';
       } catch {
@@ -57,6 +60,17 @@ class SoundBoard {
     } catch {
       // Nothing to wake; resume() alone is enough in modern browsers.
     }
+    // Safari can report "running" while its clock stands still, which plays nothing.
+    // If the clock hasn't moved shortly after, throw this engine away and make a fresh
+    // one on the next click.
+    const started = ctx.currentTime;
+    setTimeout(() => {
+      if (this.ctx !== ctx || ctx.currentTime > started + 0.05) return;
+      console.warn(`[sound] audio clock stuck at ${ctx.currentTime.toFixed(3)}s (${ctx.state}); will restart on the next click`);
+      void ctx.close().catch(() => undefined);
+      this.ctx = null;
+      this.master = null;
+    }, 500);
   }
 
   setMuted(m: boolean) {
@@ -73,9 +87,13 @@ class SoundBoard {
     // Never make the context here: one made outside a click stays paused in Safari.
     const ctx = this.ctx;
     if (this.muted || !ctx || ctx.state !== 'running') return;
-    const t = ctx.currentTime + delaySeconds;
-    const fx = EFFECTS[name];
-    fx(ctx, this.master!, t);
+    // A small lead so nothing is scheduled in the audio thread's past (Safari runs late).
+    const t = ctx.currentTime + 0.03 + delaySeconds;
+    if (!this.logged) {
+      this.logged = true;
+      console.info(`[sound] first sound at ${ctx.currentTime.toFixed(2)}s, ${ctx.sampleRate} Hz`);
+    }
+    EFFECTS[name](ctx, this.master!, t);
   }
 
   private ensure(): AudioContext | null {

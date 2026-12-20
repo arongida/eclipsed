@@ -929,6 +929,11 @@ export class GameScene extends Phaser.Scene {
         const enough = v.players.length >= 2;
         buttonRow([{ label: enough ? 'Start game' : 'Need 2+ players', onClick: () => this.send({ type: 'start' }), kind: enough ? 'primary' : 'disabled' }]);
       }
+      if (me && me.id !== v.hostId) {
+        const host = v.players.find((p) => p.id === v.hostId);
+        // Each browser is its own player, so a second browser on the same computer isn't the host.
+        text(`Only the host${host ? `, ${host.name},` : ''} can add bots and start the game.`, 12, MUTED);
+      }
       if (!me) text('The lobby is full or closed; you are watching.', 13, MUTED);
     }
 
