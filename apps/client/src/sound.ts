@@ -3,6 +3,12 @@
  * or license, and each one is a few lines to tweak. Off until the page has been clicked
  * once (browsers block audio before that), and muted with the button in the panel; the
  * choice is remembered in this browser.
+ *
+ * Safari is the strict one: an audio context made outside a click stays paused, only
+ * some events count as a click (not pointerdown), and iOS can interrupt the context
+ * later (a call, the lock screen). So the context is only ever made and resumed inside
+ * a real gesture, every gesture tries again until it runs, and a silent sample is
+ * played to fully wake it, which older iOS needs.
  */
 
 export type Sfx = 'click' | 'turn' | 'round' | 'cube' | 'disc' | 'laser' | 'hit' | 'explode' | 'miss' | 'discovery' | 'error' | 'build' | 'warp';
@@ -15,13 +21,42 @@ class SoundBoard {
   muted = readMuted();
 
   constructor() {
-    // Browsers only allow audio after a user gesture: start the engine on the first one.
-    const unlock = () => {
-      this.ensure();
-      void this.ctx?.resume();
-    };
-    window.addEventListener('pointerdown', unlock, { capture: true });
-    window.addEventListener('keydown', unlock, { capture: true });
+    // Browsers only allow audio after a user gesture. Listen to every kind Safari and
+    // others accept, and keep listening: the context can be interrupted later on iOS.
+    const unlock = () => this.unlock();
+    for (const type of ['pointerdown', 'pointerup', 'mousedown', 'touchend', 'click', 'keydown']) {
+      window.addEventListener(type, unlock, { capture: true, passive: true });
+    }
+    // iOS 16.4+: play even with the ring/silent switch on, like a game or video would.
+    const session = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
+    if (session) {
+      try {
+        session.type = 'playback';
+      } catch {
+        // Not supported here; the silent switch then mutes the game on iPhone.
+      }
+    }
+  }
+
+  /** True once sound can actually play (after the first click or key press). */
+  get ready(): boolean {
+    return this.ctx?.state === 'running';
+  }
+
+  private unlock() {
+    if (this.ready) return;
+    const ctx = this.ensure();
+    if (!ctx) return;
+    // Resume synchronously inside the gesture, then play one silent sample.
+    void ctx.resume().catch(() => undefined);
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = ctx.createBuffer(1, 1, 22050);
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Nothing to wake; resume() alone is enough in modern browsers.
+    }
   }
 
   setMuted(m: boolean) {
@@ -35,9 +70,9 @@ class SoundBoard {
   }
 
   play(name: Sfx, delaySeconds = 0) {
-    if (this.muted) return;
-    const ctx = this.ensure();
-    if (!ctx || ctx.state !== 'running') return;
+    // Never make the context here: one made outside a click stays paused in Safari.
+    const ctx = this.ctx;
+    if (this.muted || !ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime + delaySeconds;
     const fx = EFFECTS[name];
     fx(ctx, this.master!, t);

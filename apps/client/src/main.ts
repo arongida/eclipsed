@@ -29,6 +29,9 @@ async function enterGame(id: string, name: string) {
     parent: 'game',
     backgroundColor: '#05070d',
     scale: { mode: Phaser.Scale.RESIZE, width: window.innerWidth, height: window.innerHeight },
+    // Our own sound module plays everything; a second audio context from Phaser would
+    // only compete with it for Safari's audio unlock.
+    audio: { noAudio: true },
     scene: [new GameScene(connection, (v) => void notificationSettings.open(v.id, v.hostId === v.you))],
   });
 }

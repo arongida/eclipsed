@@ -1035,7 +1035,23 @@ export class GameScene extends Phaser.Scene {
     if (v.status !== 'lobby') tools.push({ label: 'Techs', onClick: () => me && this.research.open(v, me, canAct(v, me.id)), kind: me ? 'secondary' : 'disabled' });
     if (v.battles.length > 0) tools.push({ label: `Battles (${v.battles.length})`, onClick: () => this.playReplay(v.battles, 0), kind: 'secondary' });
     if (me) tools.push({ label: 'Notifications', onClick: () => this.openNotifications(v), kind: 'secondary' });
-    tools.push({ label: sound.muted ? 'Sound: off' : 'Sound: on', onClick: () => { sound.setMuted(!sound.muted); this.redraw(); }, kind: 'secondary' });
+    tools.push({
+      label: sound.muted ? 'Sound: off' : sound.ready ? 'Sound: on' : 'Sound: tap to start',
+      onClick: () => {
+        // A tap on "tap to start" wakes the audio (that click is the gesture) and plays a test chime.
+        if (!sound.muted && !sound.ready) {
+          this.time.delayedCall(150, () => {
+            sound.play('turn');
+            this.redraw();
+          });
+          return;
+        }
+        sound.setMuted(!sound.muted);
+        if (!sound.muted) this.time.delayedCall(150, () => sound.play('turn'));
+        this.redraw();
+      },
+      kind: 'secondary',
+    });
     if (me && v.status === 'playing') tools.push({ label: 'Battle orders', onClick: () => this.ordersDialog.open(me), kind: 'secondary' });
     if (me && v.status === 'playing') {
       tools.push({ label: me.autopilot ? 'Autopilot: on' : 'Autopilot', onClick: () => this.send({ type: 'setAutopilot', on: !me.autopilot }), kind: me.autopilot ? 'primary' : 'secondary' });
