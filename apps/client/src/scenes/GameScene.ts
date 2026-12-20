@@ -680,10 +680,16 @@ export class GameScene extends Phaser.Scene {
   private shipSprite(container: Phaser.GameObjects.Container, kind: string, owner: string, x: number, y: number, height: number, alpha = 1): number {
     const key = `ship-${kind}`;
     if (!this.textures.exists(key)) return 0;
+    const player = this.view?.players.find((p) => p.id === owner);
+    // Canvas drawing can't tint sprites, so there a coloured base shows whose ship it is.
+    if (player && this.renderer.type === Phaser.CANVAS) {
+      const base = this.add.graphics({ x, y: y + height * 0.42 });
+      base.fillStyle(PLAYER_COLORS[player.color], 0.9 * alpha).fillEllipse(0, 0, height * 0.9, height * 0.28);
+      container.add(base);
+    }
     const body = this.add.image(x, y, key).setAlpha(alpha);
     const scale = height / body.height;
     body.setScale(scale);
-    const player = this.view?.players.find((p) => p.id === owner);
     if (player) body.setTint(PLAYER_COLORS[player.color]);
     else if (!isNpc(owner)) body.setTint(NPC_COLOR);
     const glow = this.add.image(x, y, `${key}-glow`).setScale(scale).setAlpha(alpha);
@@ -1037,7 +1043,9 @@ export class GameScene extends Phaser.Scene {
     if (v.battles.length > 0) tools.push({ label: `Battles (${v.battles.length})`, onClick: () => this.playReplay(v.battles, 0), kind: 'secondary' });
     if (me) tools.push({ label: 'Notifications', onClick: () => this.openNotifications(v), kind: 'secondary' });
     tools.push({
-      label: sound.muted ? 'Sound: off' : sound.ready ? 'Sound: on' : 'Sound: tap to start',
+      // Labels say what a click does, so a muted game reads as "turn it on".
+      label: sound.muted ? 'Turn sound on' : sound.ready ? 'Mute sound' : 'Sound: tap to start',
+      kind: sound.muted ? 'primary' : 'secondary',
       onClick: () => {
         // A tap on "tap to start" wakes the audio (that click is the gesture) and plays a test chime.
         if (!sound.muted && !sound.ready) {
@@ -1051,7 +1059,6 @@ export class GameScene extends Phaser.Scene {
         if (!sound.muted) this.time.delayedCall(150, () => sound.play('turn'));
         this.redraw();
       },
-      kind: 'secondary',
     });
     if (me && v.status === 'playing') tools.push({ label: 'Battle orders', onClick: () => this.ordersDialog.open(me), kind: 'secondary' });
     if (me && v.status === 'playing') {

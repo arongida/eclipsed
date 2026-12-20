@@ -49,7 +49,9 @@ async function enterGame(id: string, name: string) {
   }
   setStatus('Drawing the galaxy…');
   new Phaser.Game({
-    type: Phaser.WEBGL,
+    // WebGL when the browser offers it; plain canvas drawing when it doesn't (for example
+    // Chrome with graphics acceleration turned off). ?canvas forces canvas, for testing.
+    type: new URLSearchParams(location.search).has('canvas') ? Phaser.CANVAS : Phaser.AUTO,
     parent: 'game',
     backgroundColor: '#05070d',
     scale: { mode: Phaser.Scale.RESIZE, width: window.innerWidth, height: window.innerHeight },
