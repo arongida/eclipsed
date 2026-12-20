@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { createGame, fetchGame, GameConnection, saveName, savedName } from './net';
+import { createGame, fetchGame, GameConnection, saveName, savedName, serverUrl } from './net';
 import { NotificationSettings } from './notifications';
 import { GameScene } from './scenes/GameScene';
 
@@ -11,6 +11,22 @@ const text = document.getElementById('lobby-text') as HTMLParagraphElement;
 const errorBox = document.getElementById('lobby-error') as HTMLDivElement;
 
 const gameId = new URLSearchParams(location.search).get('game');
+const bootStatus = document.getElementById('boot-status') as HTMLDivElement;
+const bootError = document.getElementById('boot-error') as HTMLDivElement;
+
+/** Errors go on screen too, so a blank page always says why. */
+function showError(message: string) {
+  bootError.textContent = `${bootError.textContent ? `${bootError.textContent}\n` : ''}${message}`;
+  bootError.classList.add('show');
+}
+window.addEventListener('error', (e) => showError(`Error: ${e.message}${e.filename ? ` (${e.filename.split('/').pop()}:${e.lineno})` : ''}`));
+window.addEventListener('unhandledrejection', (e) => showError(`Error: ${e.reason instanceof Error ? e.reason.message : String(e.reason)}`));
+
+function setStatus(text: string) {
+  bootStatus.textContent = text;
+}
+// The scene clears the status once it has drawn the game.
+window.addEventListener('eclipsed:drawn', () => setStatus(''), { once: true });
 const notificationSettings = new NotificationSettings();
 
 function showLobby(message: string, buttonLabel: string) {
@@ -22,8 +38,16 @@ function showLobby(message: string, buttonLabel: string) {
 }
 
 async function enterGame(id: string, name: string) {
-  const connection = await GameConnection.join(id, name);
   lobby.classList.remove('show');
+  setStatus('Joining the game…');
+  const slow = setTimeout(() => setStatus(`Still waiting for the game server at ${serverUrl}. Is it running (npm run dev)?`), 6000);
+  let connection: GameConnection;
+  try {
+    connection = await GameConnection.join(id, name);
+  } finally {
+    clearTimeout(slow);
+  }
+  setStatus('Drawing the galaxy…');
   new Phaser.Game({
     type: Phaser.WEBGL,
     parent: 'game',
@@ -54,6 +78,8 @@ form.addEventListener('submit', async (e) => {
       await enterGame(id, name);
     }
   } catch (err) {
+    setStatus('');
+    lobby.classList.add('show');
     errorBox.textContent = err instanceof Error ? err.message : String(err);
     button.disabled = false;
   }
@@ -64,8 +90,11 @@ async function boot() {
     showLobby('Start a new game and send the link to your friends.', 'Create game');
     return;
   }
+  setStatus('Connecting to the game server…');
+  const slow = setTimeout(() => setStatus(`Still waiting for the game server at ${serverUrl}. Is it running (npm run dev)?`), 6000);
   try {
-    const game = await fetchGame(gameId);
+    const game = await fetchGame(gameId).finally(() => clearTimeout(slow));
+    setStatus('');
     if (!game) {
       history.replaceState(null, '', location.pathname);
       showLobby('That game does not exist. Start a new one?', 'Create game');
@@ -74,7 +103,13 @@ async function boot() {
     const name = savedName();
     // Anyone who has played before goes straight in; the server knows their seat by their browser id.
     if (name) {
-      await enterGame(gameId, name);
+      try {
+        await enterGame(gameId, name);
+      } catch (err) {
+        setStatus('');
+        showLobby('Could not join the game. Try again?', 'Join game');
+        errorBox.textContent = err instanceof Error ? err.message : String(err);
+      }
       return;
     }
     const who = game.players.map((p) => p.name).join(', ') || 'nobody yet';
@@ -83,8 +118,9 @@ async function boot() {
       game.status === 'lobby' ? 'Join game' : 'Watch game',
     );
   } catch (err) {
+    setStatus('');
     showLobby('Start a new game and send the link to your friends.', 'Create game');
-    errorBox.textContent = err instanceof Error ? err.message : String(err);
+    errorBox.textContent = `Couldn't reach the game server at ${serverUrl}: ${err instanceof Error ? err.message : String(err)}`;
   }
 }
 

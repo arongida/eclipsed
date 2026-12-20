@@ -190,6 +190,7 @@ export class GameScene extends Phaser.Scene {
         if (!firstView && v.battles.length > 0) this.showToast(`${v.battles.length} battle${v.battles.length === 1 ? ' was' : 's were'} fought. Watch them from the panel.`, '#e8c547');
       }
       this.redraw();
+      if (!previous) window.dispatchEvent(new Event('eclipsed:drawn'));
       if (previous) this.animateChanges(previous, v);
       if (v.status === 'finished' && previous?.status !== 'finished' && !this.summaryShown) {
         this.summaryShown = true;

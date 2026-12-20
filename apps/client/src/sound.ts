@@ -83,6 +83,10 @@ class SoundBoard {
     const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return null;
     this.ctx = new Ctor();
+    // Say what the audio engine is doing: handy when a browser keeps it quiet.
+    const ctx = this.ctx;
+    console.info(`[sound] audio ${ctx.state}`);
+    ctx.addEventListener('statechange', () => console.info(`[sound] audio ${ctx.state}`));
     this.master = this.ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.5;
     this.master.connect(this.ctx.destination);
