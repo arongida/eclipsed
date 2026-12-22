@@ -4,6 +4,7 @@ import {
   SHIP_TYPES,
   SPECIES,
   SPECIES_IDS,
+  STRUCTURES,
   TECHS,
   TECH_CATEGORIES,
   TECH_DISCOUNT,
@@ -42,6 +43,15 @@ export const CATEGORY_STYLE: Record<TechCategory, { color: string; mark: string;
   nano: { color: '#5aa8e8', mark: '◈', label: 'Nano' },
   rare: { color: '#e8c547', mark: '★', label: 'Rare' },
 };
+
+/** How a tech is put to use, so nobody goes looking for a slot that doesn't exist. */
+export function techUse(id: string): string {
+  if (PARTS[id]) return 'Fit it on your ships with Upgrade.';
+  if (Object.values(STRUCTURES).some((s) => s.tech === id)) return 'Use it with the Build action.';
+  if (id === 'quantum-grid') return 'The discs go straight to your influence track.';
+  if (id === 'xeno-archive') return 'The tile appears in your panel.';
+  return 'Always on: nothing to fit or switch on.';
+}
 
 /** What a part does, as a short role (for colour) and a few badges. */
 export function partRole(p: ShipPart): { role: string; badges: string[] } {
@@ -152,6 +162,7 @@ export class ResearchDialog extends Dialog {
         const card = el('div', { className: `tech${mine ? ' owned' : ''}${picked ? ' picked' : ''}${!mine && affordable && canResearch ? ' can' : ''}` }, [
           el('div', { className: 'head' }, [el('b', {}, [t.name]), price]),
           el('div', { className: 'text' }, [t.text]),
+          el('div', { className: 'use' }, [techUse(id)]),
           pips,
         ]);
         if (!mine && left > 0) {

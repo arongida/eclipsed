@@ -3,7 +3,7 @@ import type { SpeciesId } from './species.js';
 import type { Blueprints, NpcKind, ShipType } from './ships.js';
 
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -199,7 +199,7 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 9;
+  schemaVersion: 10;
   id: string;
   /** Number of moves applied. Used for optimistic saving. */
   version: number;

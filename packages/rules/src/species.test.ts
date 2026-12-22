@@ -146,7 +146,7 @@ test('games from step 6 load with everyone a Terran', () => {
   s.schemaVersion = 6;
   for (const p of s.players as Record<string, unknown>[]) delete p.species;
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 9);
+  assert.equal(up.schemaVersion, 10);
   assert.ok(up.players.every((p) => p.species === 'terran'));
 });
 

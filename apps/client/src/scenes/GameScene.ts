@@ -62,7 +62,7 @@ import {
 } from '@eclipsed/rules';
 import { sound, type Sfx } from '../sound';
 import { Starfield } from '../Starfield';
-import { OrdersDialog, ResearchDialog, SPECIES_STYLE, SpeciesDialog, UpgradeDialog } from '../dialogs';
+import { OrdersDialog, ResearchDialog, SPECIES_STYLE, SpeciesDialog, UpgradeDialog, techUse } from '../dialogs';
 import type { GameConnection } from '../net';
 import { ACCENT, CENTER_FILL, DANGER, EDGE, FONT, INK, MUTED, PLAYER_COLORS, RESOURCE_COLORS, RESOURCE_CSS, SECTOR_FILL, WORMHOLE } from '../theme';
 
@@ -96,6 +96,7 @@ export class GameScene extends Phaser.Scene {
   private mode: Mode = { kind: 'idle' };
   private rotationIndex = 0;
   private stars!: Starfield;
+  private toastTimer: Phaser.Time.TimerEvent | null = null;
   private board!: Phaser.GameObjects.Container;
   private panel!: Phaser.GameObjects.Container;
   private popup!: Phaser.GameObjects.Container;
@@ -1181,8 +1182,7 @@ export class GameScene extends Phaser.Scene {
     const player = this.view?.players.find((p) => p.id === me.id);
     const discColor = player ? PLAYER_COLORS[player.color] : 0xffffff;
     this.panel.add(this.add.text(inner, y, `Influence · upkeep ${upkeep(me)}`, { fontFamily: FONT, fontSize: '13px', color: INK, fontStyle: 'bold' }));
-    const onSectors = off - me.discsOnActions;
-    this.panel.add(this.add.text(inner + innerW, y + 1, `${onSectors} on sectors · ${me.discsOnActions} on actions`, { fontFamily: FONT, fontSize: '11px', color: MUTED }).setOrigin(1, 0));
+    this.panel.add(this.add.text(inner + innerW, y + 1, `${me.discsOnTrack} of ${discCount} discs free`, { fontFamily: FONT, fontSize: '11px', color: MUTED }).setOrigin(1, 0));
     y += 17;
     const tg = this.add.graphics();
     this.panel.add(tg);
@@ -1194,7 +1194,7 @@ export class GameScene extends Phaser.Scene {
       const current = i === off - 1;
       tg.fillStyle(current ? 0xe8c547 : 0x0b1120, current ? 0.3 : 1).fillRoundedRect(cx - discW / 2 + 1, y, discW - 2, 22, 3);
       if (uncovered) {
-        small(cx, y + 5, `${UPKEEP[i + 1] ?? ''}`, current ? INK : MUTED, current ? 11 : 10);
+        small(cx, y + 5, `${UPKEEP[Math.min(i + 1, UPKEEP.length - 1)]}`, current ? INK : MUTED, current ? 11 : 10);
       } else {
         tg.fillStyle(discColor, 1).fillCircle(cx, y + 11, Math.min(8, discW / 2 - 2));
         tg.lineStyle(1, 0x05070d, 0.8).strokeCircle(cx, y + 11, Math.min(8, discW / 2 - 2));
@@ -1480,6 +1480,17 @@ export class GameScene extends Phaser.Scene {
       const from = this.anchors.discs[totalDiscs(prevMe) - prevMe.discsOnTrack + discsTaken];
       const to = { x: this.anchors.actions.x + (me.discsOnActions - 1) * 14, y: this.anchors.actions.y };
       if (from) this.fly(this.discToken(this.ownerColor(me.id), 5), from, to, stagger(), undefined, undefined, 'disc');
+    }
+
+    if (me && prevMe) {
+      // More discs in all (Quantum Grid): they land at the end of the influence track.
+      for (let i = totalDiscs(prevMe); i < totalDiscs(me); i++) {
+        const at = this.anchors.discs[i];
+        if (at) this.popIn(this.discToken(this.ownerColor(me.id)), at, 300 + stagger(), 'disc');
+      }
+      // Say what a new tech does and how to use it, however it was gained.
+      const learned = me.techs.filter((id) => !prevMe.techs.includes(id));
+      if (learned.length) this.showToast(learned.map((id) => `${TECHS[id]?.name}: ${TECHS[id]?.text} ${techUse(id)}`).join('\n'), ACCENT, 8000);
     }
 
     // Ships: glide along the move, pop in when built.
@@ -1975,11 +1986,15 @@ export class GameScene extends Phaser.Scene {
     return b;
   }
 
-  private showToast(message: string, color = DANGER) {
+  private showToast(message: string, color = DANGER, ms = 4000) {
     if (color === DANGER) sound.play('error');
     this.toast.setText(message).setBackgroundColor(color).setVisible(true);
-    this.toast.setPosition(16, this.scale.height - this.toast.height - 16);
-    this.time.delayedCall(4000, () => this.toast.setVisible(false));
+    this.toast.setWordWrapWidth(Math.min(560, this.scale.width - 56));
+    // Above the zoom buttons.
+    this.toast.setPosition(16, this.scale.height - this.toast.height - 60);
+    // A newer message must not be hidden by an older one's timer.
+    this.toastTimer?.remove();
+    this.toastTimer = this.time.delayedCall(ms, () => this.toast.setVisible(false));
   }
 }
 

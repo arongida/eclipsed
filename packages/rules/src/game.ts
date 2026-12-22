@@ -7,6 +7,7 @@ import {
   production,
   upkeep,
   upkeepBalance,
+  totalDiscs,
 } from './economy.js';
 import { HEX_DIRECTIONS, hexEquals, type Hex } from './hex.js';
 import { REPUTATION_TILES, runCombatPhase, shipStats } from './combat.js';
@@ -142,7 +143,17 @@ export function upgradeState(saved: unknown): GameState | null {
   if (s?.schemaVersion === 8) {
     // v9 added computer players; nothing to change in a saved game.
     (s as { schemaVersion: number }).schemaVersion = 9;
-    return s as unknown as GameState;
+  }
+  if (s?.schemaVersion === 9) {
+    // v10 repairs Quantum Grids learned from an Ancient Library: their 2 discs never arrived.
+    const g = s as unknown as GameState;
+    g.schemaVersion = 10;
+    for (const p of g.players) {
+      if (!p.techs.includes('quantum-grid')) continue;
+      const inUse = p.discsOnActions + g.sectors.filter((x) => x.owner === p.id).length;
+      p.discsOnTrack = Math.max(p.discsOnTrack, totalDiscs(p) - inUse);
+    }
+    return g;
   }
   return null;
 }
@@ -1051,7 +1062,7 @@ function finish(s: GameState): void {
   s.log.push({ round: s.round, text: `Game over. Winner: ${names.join(' and ')} with ${best} VP${tieNote}.` });
 }
 
-/** Rare techs that do something the moment they are researched. */
+/** Rare techs that do something the moment they are gained, by research or for free. */
 function applyInstantTech(s: GameState, me: Player, id: string): void {
   if (id === 'quantum-grid') me.discsOnTrack += 2;
   if (id === 'xeno-archive') {
@@ -1228,6 +1239,7 @@ function applyReward(s: GameState, me: Player, found: { id: string; q: number; r
       me.techs.push(pick);
       s.techMarket.splice(s.techMarket.indexOf(pick), 1);
       s.log.push({ round: s.round, text: `${me.name} learned ${TECHS[pick]!.name} from an Ancient Library.` });
+      applyInstantTech(s, me, pick);
       return null;
     }
     case 'cruiser': {

@@ -109,6 +109,6 @@ test('games from step 4 are upgraded with reactions on', () => {
   s.schemaVersion = 4;
   for (const p of s.players as Record<string, unknown>[]) delete p.reactions;
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 9);
+  assert.equal(up.schemaVersion, 10);
   assert.ok(up.players.every((p) => p.reactions));
 });
