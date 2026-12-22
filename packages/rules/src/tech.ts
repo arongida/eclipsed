@@ -41,7 +41,7 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
     // Rare techs: one of each in the bag.
     T({ id: 'phase-cloak', name: 'Phase Cloak', category: 'rare', cost: 7, minCost: 7, text: 'Enemy ships never pin yours.' }),
     T({ id: 'neutron-bombs', name: 'Neutron Bombs', category: 'rare', cost: 6, minCost: 6, text: 'Your ships wipe out all enemy population in a sector they hold alone.' }),
-    T({ id: 'quantum-grid', name: 'Quantum Grid', category: 'rare', cost: 8, minCost: 8, text: '2 more influence discs.' }),
+    T({ id: 'quantum-grid', name: 'Quantum Grid', category: 'rare', cost: 8, minCost: 8, text: '2 more influence discs on your track: lower upkeep and more actions.' }),
     T({ id: 'metasynthesis', name: 'Metasynthesis', category: 'rare', cost: 9, minCost: 9, text: 'Settle advanced planets of every kind.' }),
     T({ id: 'sentient-hull', name: 'Sentient Hull', category: 'rare', cost: 7, minCost: 7, text: 'Ship part: +1 hull and +1 to hit, no energy.' }),
     T({ id: 'xeno-archive', name: 'Xeno Archive', category: 'rare', cost: 6, minCost: 6, text: 'Draw a discovery tile at once.' }),

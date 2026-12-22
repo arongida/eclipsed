@@ -18,6 +18,7 @@ import {
   diplomacyProblem,
   inRelations,
   totalDiscs,
+  uncoveredSpaces,
   speciesOf,
   tradeRate,
   SHIP_CLASSES,
@@ -1176,20 +1177,22 @@ export class GameScene extends Phaser.Scene {
     }
 
     // Influence track: discs cover upkeep coins, rightmost first.
-    const discCount = totalDiscs(me);
-    const discW = innerW / discCount;
-    const off = discCount - me.discsOnTrack;
+    const spaces = speciesOf(me).discs;
+    const discW = innerW / spaces;
+    const off = uncoveredSpaces(me);
+    // Extra discs that don't fit are stacked on the first space.
+    const stacked = Math.max(0, me.discsOnTrack - spaces);
     const player = this.view?.players.find((p) => p.id === me.id);
     const discColor = player ? PLAYER_COLORS[player.color] : 0xffffff;
     this.panel.add(this.add.text(inner, y, `Influence · upkeep ${upkeep(me)}`, { fontFamily: FONT, fontSize: '13px', color: INK, fontStyle: 'bold' }));
-    this.panel.add(this.add.text(inner + innerW, y + 1, `${me.discsOnTrack} of ${discCount} discs free`, { fontFamily: FONT, fontSize: '11px', color: MUTED }).setOrigin(1, 0));
+    this.panel.add(this.add.text(inner + innerW, y + 1, `${me.discsOnTrack} of ${totalDiscs(me)} discs free`, { fontFamily: FONT, fontSize: '11px', color: MUTED }).setOrigin(1, 0));
     y += 17;
     const tg = this.add.graphics();
     this.panel.add(tg);
-    for (let i = 0; i < discCount; i++) {
+    for (let i = 0; i < spaces; i++) {
       const cx = inner + discW * (i + 0.5);
       this.anchors.discs[i] = { x: cx, y: y + 11 };
-      // Slot i shows the upkeep you pay once i+1 discs are off the track.
+      // Slot i shows the upkeep you pay once i+1 spaces are uncovered.
       const uncovered = i < off;
       const current = i === off - 1;
       tg.fillStyle(current ? 0xe8c547 : 0x0b1120, current ? 0.3 : 1).fillRoundedRect(cx - discW / 2 + 1, y, discW - 2, 22, 3);
@@ -1198,6 +1201,7 @@ export class GameScene extends Phaser.Scene {
       } else {
         tg.fillStyle(discColor, 1).fillCircle(cx, y + 11, Math.min(8, discW / 2 - 2));
         tg.lineStyle(1, 0x05070d, 0.8).strokeCircle(cx, y + 11, Math.min(8, discW / 2 - 2));
+        if (i === 0 && stacked > 0) small(cx, y + 5, `+${stacked}`, '#05070d', 10);
       }
     }
     y += 26;
@@ -1467,25 +1471,25 @@ export class GameScene extends Phaser.Scene {
       const at = this.anchors.sectorDiscs.get(`${sec.q},${sec.r}`);
       if (!at || old?.owner === sec.owner || !next()) continue;
       if (sec.owner) {
-        const from = sec.owner === you && prevMe ? this.anchors.discs[totalDiscs(prevMe) - prevMe.discsOnTrack + discsTaken++] : undefined;
+        const from = sec.owner === you && prevMe ? this.anchors.discs[uncoveredSpaces({ ...prevMe, discsOnTrack: prevMe.discsOnTrack - discsTaken++ })] : undefined;
         if (from) this.fly(this.discToken(this.ownerColor(sec.owner)), from, at, stagger(), undefined, undefined, 'disc');
         else this.popIn(this.discToken(this.ownerColor(sec.owner)), at, stagger(), 'disc');
       } else if (old?.owner) {
-        const to = old.owner === you && me ? this.anchors.discs[totalDiscs(me) - me.discsOnTrack - 1 - discsBack++] : undefined;
+        const to = old.owner === you && me ? this.anchors.discs[Math.max(0, uncoveredSpaces(me) - 1 - discsBack++)] : undefined;
         if (to) this.fly(this.discToken(this.ownerColor(old.owner)), at, to, stagger());
         else this.fadeOut(this.discToken(this.ownerColor(old.owner)), at, stagger());
       }
     }
     if (me && prevMe && me.discsOnActions > prevMe.discsOnActions && this.anchors.actions) {
-      const from = this.anchors.discs[totalDiscs(prevMe) - prevMe.discsOnTrack + discsTaken];
+      const from = this.anchors.discs[uncoveredSpaces({ ...prevMe, discsOnTrack: prevMe.discsOnTrack - discsTaken })];
       const to = { x: this.anchors.actions.x + (me.discsOnActions - 1) * 14, y: this.anchors.actions.y };
       if (from) this.fly(this.discToken(this.ownerColor(me.id), 5), from, to, stagger(), undefined, undefined, 'disc');
     }
 
     if (me && prevMe) {
-      // More discs in all (Quantum Grid): they land at the end of the influence track.
-      for (let i = totalDiscs(prevMe); i < totalDiscs(me); i++) {
-        const at = this.anchors.discs[i];
+      // More discs in all (Quantum Grid): they cover the track's first open spaces again.
+      for (let i = 1; i <= totalDiscs(me) - totalDiscs(prevMe); i++) {
+        const at = this.anchors.discs[Math.max(0, uncoveredSpaces(prevMe) - i)];
         if (at) this.popIn(this.discToken(this.ownerColor(me.id)), at, 300 + stagger(), 'disc');
       }
       // Say what a new tech does and how to use it, however it was gained.

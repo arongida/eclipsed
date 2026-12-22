@@ -8,7 +8,7 @@
  * Deterministic: the same state gives the same move. Used by the server to fill seats
  * (and to autopilot a player) and by the tests to play whole games.
  */
-import { UPKEEP, production, totalDiscs } from './economy.js';
+import { production, upkeep } from './economy.js';
 import { activePlayer, activationsFor, applyMove, buildCost, canAct, canReact, diplomacyProblem, tradeRate } from './game.js';
 import { explorableZones, hostileShipsAt, influenceTargets, reachableSectors, shipsAt, validRotations } from './map.js';
 import { PARTS, SHIP_CLASSES, SHIP_TYPES, blueprintProblem, isNpc, type ShipType } from './ships.js';
@@ -107,8 +107,7 @@ function richestTrack(p: Player): Resource | null {
 }
 
 function affordsAnotherDisc(p: Player): boolean {
-  const out = totalDiscs(p) - p.discsOnTrack;
-  const nextUpkeep = UPKEEP[Math.min(out + 1, UPKEEP.length - 1)] ?? 99;
+  const nextUpkeep = upkeep({ ...p, discsOnTrack: p.discsOnTrack - 1 });
   // Spare science and materials can be traded for money at upkeep, keeping a little back.
   const tradeable = Math.floor((Math.max(0, p.storage.science - 4) + Math.max(0, p.storage.materials - 4)) / tradeRate(p));
   return p.discsOnTrack > 0 && p.storage.money + production(p, 'money') + tradeable - nextUpkeep >= 0;

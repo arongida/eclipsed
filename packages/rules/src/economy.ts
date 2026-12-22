@@ -13,7 +13,7 @@ export const POPULATION_PER_TRACK = 12;
 export const PRODUCTION = [1, 3, 5, 6, 8, 10, 12, 14, 17, 20, 23, 26, 30] as const;
 
 export const INFLUENCE_DISCS = 13;
-/** Upkeep in money by number of discs off the track (in sectors or on actions). */
+/** Upkeep in money by number of uncovered spaces on the influence track. */
 export const UPKEEP = [0, 0, 1, 2, 3, 5, 7, 9, 12, 15, 18, 22, 26, 30] as const;
 
 export const COLONY_SHIPS = 3;
@@ -34,10 +34,18 @@ export function totalDiscs(player: Pick<Player, 'techs'> & Partial<Pick<Player, 
   return speciesOf(player).discs + ((player.techs ?? []).includes('quantum-grid') ? 2 : 0);
 }
 
-export function upkeep(player: Player): number {
-  // Species with fewer discs simply have fewer to put to work; the costs are the same.
-  const off = totalDiscs(player) - player.discsOnTrack;
-  return UPKEEP[Math.min(Math.max(off, 0), UPKEEP.length - 1)] ?? 0;
+/**
+ * Spaces of the influence track with no disc on them; the first one shows the upkeep.
+ * The track is as long as the species' own discs. Extra discs (Quantum Grid) don't make
+ * it longer: they cover spaces again, so they lower upkeep as well as allow more actions.
+ * Any that don't fit stack on the first space and cover the next ones as discs leave.
+ */
+export function uncoveredSpaces(player: Pick<Player, 'discsOnTrack'> & Partial<Pick<Player, 'species'>>): number {
+  return Math.max(0, speciesOf(player).discs - player.discsOnTrack);
+}
+
+export function upkeep(player: Pick<Player, 'discsOnTrack'> & Partial<Pick<Player, 'species'>>): number {
+  return UPKEEP[Math.min(uncoveredSpaces(player), UPKEEP.length - 1)] ?? 0;
 }
 
 /** What the player would get at the next upkeep: money already has upkeep taken off. */

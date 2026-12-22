@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCombatPhase, shipStats } from './combat.js';
-import { production, totalDiscs, upkeep } from './economy.js';
+import { production, totalDiscs, uncoveredSpaces, upkeep } from './economy.js';
 import { applyMove, buildCost, createGame, scoreBreakdown, upgradeState } from './game.js';
 import { PARTS, SHIP_TYPES, STARTING_BLUEPRINTS, blueprintProblem } from './ships.js';
 import { TECHS } from './tech.js';
@@ -163,12 +163,17 @@ const CHECKS: Record<string, (id: string) => void> = {
   'quantum-grid': (id) => {
     for (const gain of [research, library]) {
       let s = game();
+      // Four actions taken already, so there are spaces on the track to cover.
+      me(s).discsOnTrack -= 4;
+      me(s).discsOnActions += 4;
       const before = { track: me(s).discsOnTrack, total: totalDiscs(me(s)), upkeep: upkeep(me(s)) };
       s = gain(s, id);
-      const spent = me(s).discsOnActions;
+      const spent = me(s).discsOnActions - 4;
       assert.equal(totalDiscs(me(s)), before.total + 2);
       assert.equal(me(s).discsOnTrack, before.track + 2 - spent, `${gain.name}: 2 more discs to use`);
-      if (gain === library) assert.equal(upkeep(me(s)), before.upkeep, 'free discs cost no upkeep');
+      // They cover two spaces again: 5 discs out used to cost 5, with the grid it's like 3 out.
+      assert.equal(before.upkeep, 5);
+      assert.equal(upkeep(me(s)), gain === library ? 2 : 3, `${gain.name}: upkeep drops`);
       // Still there next round.
       for (const p of ['b', 'a']) if (!s.players.find((x) => x.id === p)!.passed && s.round === 1) s = pass(s, p);
       assert.equal(s.round, 2);
@@ -192,6 +197,31 @@ function pass(s: GameState, id: string): GameState {
 }
 
 for (const [id, check] of Object.entries(CHECKS)) test(`${TECHS[id]?.name}: ${TECHS[id]?.text}`, () => check(id));
+
+test('Quantum Grid discs that do not fit wait on the track, and keep paying off', () => {
+  // At the start only the home sector's disc is out: one space to cover, so one disc is left over.
+  let s = library(game(), 'quantum-grid');
+  assert.equal(me(s).discsOnTrack, 14);
+  assert.equal(uncoveredSpaces(me(s)), 0);
+  const costs: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    costs.push(upkeep(me(s)));
+    me(s).discsOnTrack -= 1;
+    me(s).discsOnActions += 1;
+  }
+  assert.deepEqual(costs, [0, 0, 0, 1, 2, 3], 'two steps cheaper than 0, 1, 2, 3, 5, 7');
+  // And it is what upkeep really charges at the end of the round.
+  s = game();
+  me(s).techs.push('quantum-grid');
+  me(s).discsOnTrack += 2 - 5;
+  me(s).discsOnActions += 5;
+  const due = upkeep(me(s));
+  assert.equal(due, 3);
+  const money = me(s).storage.money + production(me(s), 'money');
+  s = pass(pass(s, 'a'), 'b');
+  assert.equal(s.round, 2);
+  assert.equal(me(s).storage.money, money + 2 - due, '+2 for passing first');
+});
 
 test('every tech has a check above', () => {
   assert.deepEqual(Object.keys(TECHS).filter((id) => !CHECKS[id]), []);

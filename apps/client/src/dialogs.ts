@@ -48,7 +48,7 @@ export const CATEGORY_STYLE: Record<TechCategory, { color: string; mark: string;
 export function techUse(id: string): string {
   if (PARTS[id]) return 'Fit it on your ships with Upgrade.';
   if (Object.values(STRUCTURES).some((s) => s.tech === id)) return 'Use it with the Build action.';
-  if (id === 'quantum-grid') return 'The discs go straight to your influence track.';
+  if (id === 'quantum-grid') return 'Works at once: nothing to fit or switch on.';
   if (id === 'xeno-archive') return 'The tile appears in your panel.';
   return 'Always on: nothing to fit or switch on.';
 }
