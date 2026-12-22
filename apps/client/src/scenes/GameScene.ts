@@ -61,6 +61,7 @@ import {
   type StructureKind,
 } from '@eclipsed/rules';
 import { sound, type Sfx } from '../sound';
+import { Starfield } from '../Starfield';
 import { OrdersDialog, ResearchDialog, SPECIES_STYLE, SpeciesDialog, UpgradeDialog } from '../dialogs';
 import type { GameConnection } from '../net';
 import { ACCENT, CENTER_FILL, DANGER, EDGE, FONT, INK, MUTED, PLAYER_COLORS, RESOURCE_COLORS, RESOURCE_CSS, SECTOR_FILL, WORMHOLE } from '../theme';
@@ -94,7 +95,7 @@ export class GameScene extends Phaser.Scene {
   private view: PlayerView | null = null;
   private mode: Mode = { kind: 'idle' };
   private rotationIndex = 0;
-  private background!: Phaser.GameObjects.Image;
+  private stars!: Starfield;
   private board!: Phaser.GameObjects.Container;
   private panel!: Phaser.GameObjects.Container;
   private popup!: Phaser.GameObjects.Container;
@@ -149,7 +150,7 @@ export class GameScene extends Phaser.Scene {
     for (const key of this.textures.getTextureKeys()) {
       if (key.startsWith('ship-') || key.startsWith('planet-') || key.startsWith('structure-') || key === 'discovery' || key === 'background') this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
     }
-    this.background = this.add.image(0, 0, 'background').setOrigin(0.5);
+    this.stars = new Starfield(this, this.add.image(0, 0, 'background').setOrigin(0.5));
     this.board = this.add.container(0, 0);
     this.panelBg = this.add.graphics();
     this.panel = this.add.container(0, 0);
@@ -224,7 +225,7 @@ export class GameScene extends Phaser.Scene {
   private redraw() {
     this.anchors = emptyAnchors();
     const { width, height } = this.scale;
-    this.fitBackground(width, height);
+    this.stars.fit(width, height);
     this.board.removeAll(true);
     this.panel.removeAll(true);
     this.popup.removeAll(true);
@@ -250,9 +251,8 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** Cover the screen with the nebula, scaled by whole pixels so it stays crisp. */
-  private fitBackground(width: number, height: number) {
-    const scale = Math.ceil(Math.max(width / this.background.width, height / this.background.height));
-    this.background.setScale(scale).setPosition(width / 2, height / 2);
+  override update(time: number, delta: number) {
+    this.stars.update(time, delta);
   }
 
   private toScreen(h: Hex) {

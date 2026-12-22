@@ -11,7 +11,7 @@
     "dev": "npm run build -w @eclipsed/rules && concurrently -k -n rules,server,client -c blue,green,magenta \"npm run dev -w @eclipsed/rules\" \"npm run dev -w @eclipsed/server\" \"npm run dev -w @eclipsed/client\"",
     "build": "npm run build -w @eclipsed/rules && npm run build -w @eclipsed/server && npm run build -w @eclipsed/client",
     "start": "npm run start -w @eclipsed/server",
-    "test": "npm run build -w @eclipsed/rules && npm test -w @eclipsed/rules && npm test -w @eclipsed/server",
+    "test": "npm run build -w @eclipsed/rules && npm test -w @eclipsed/rules && npm test -w @eclipsed/server && npm test -w @eclipsed/client",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {

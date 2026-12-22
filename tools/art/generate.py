@@ -330,17 +330,7 @@ def background() -> None:
     img += purple[None, None, :] * p[..., None] * 0.75
     img += teal[None, None, :] * t[..., None] * 0.7
     out = np.clip(img, 0, 255).astype(np.uint8)
-    # Stars: mostly single pixels, a few bright ones with a cross.
-    rs = random.Random(7)
-    for _ in range(520):
-        x, y = rs.randrange(w), rs.randrange(h)
-        v = rs.choice([70, 90, 120, 160, 200])
-        out[y, x] = (v, v, min(255, v + 25))
-    for _ in range(18):
-        x, y = rs.randrange(2, w - 2), rs.randrange(2, h - 2)
-        out[y, x] = (255, 250, 235)
-        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            out[y + dy, x + dx] = (150, 150, 175)
+    # No stars here: the game draws them live (apps/client/src/Starfield.ts).
     Image.fromarray(out, "RGB").save(OUT / "background.png")
 
 
