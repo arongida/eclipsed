@@ -63,9 +63,10 @@ export function hostileShipsAt(board: Board, h: Hex, playerId: string): Ship[] {
  */
 export function unpinnedCount(board: Board, h: Hex, playerId: string): number {
   const mine = shipsAt(board, h).filter((s) => s.owner === playerId).length;
-  // Phase Cloak: nobody can pin you.
-  if (board.players?.find((p) => p.id === playerId)?.techs?.includes('phase-cloak')) return mine;
-  return Math.max(0, mine - hostileShipsAt(board, h, playerId).length);
+  // Each enemy ship pins one of yours; with Phase Cloak it takes two of them.
+  const cloaked = board.players?.find((p) => p.id === playerId)?.techs?.includes('phase-cloak');
+  const pinned = Math.floor(hostileShipsAt(board, h, playerId).length / (cloaked ? 2 : 1));
+  return Math.max(0, mine - pinned);
 }
 
 /** You reach out from a sector you control, or one with an unpinned ship of yours. */

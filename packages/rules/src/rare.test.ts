@@ -71,14 +71,20 @@ test('Metasynthesis settles advanced planets of any kind', () => {
   assert.equal(s.sectors.find((x) => x === sec || (x.q === sec.q && x.r === sec.r))!.planets[0]!.cube, 'money');
 });
 
-test('Phase Cloak: enemy ships never pin you', () => {
+test('Phase Cloak: it takes two enemy ships to pin each of yours', () => {
   const s = game();
   const sec = addSector(s, 0, -3);
   s.ships.push({ id: 'a1', owner: 'a', type: 'interceptor', q: sec.q, r: sec.r });
   s.ships.push({ id: 'b1', owner: 'b', type: 'interceptor', q: sec.q, r: sec.r });
   assert.equal(unpinnedCount(s, sec, 'a'), 0);
   player(s, 'a').techs.push('phase-cloak');
-  assert.equal(unpinnedCount(s, sec, 'a'), 1);
+  assert.equal(unpinnedCount(s, sec, 'a'), 1, 'one is not enough');
+  s.ships.push({ id: 'b2', owner: 'b', type: 'interceptor', q: sec.q, r: sec.r });
+  assert.equal(unpinnedCount(s, sec, 'a'), 0, 'two pin it');
+  s.ships.push({ id: 'a2', owner: 'a', type: 'interceptor', q: sec.q, r: sec.r });
+  s.ships.push({ id: 'b3', owner: 'b', type: 'interceptor', q: sec.q, r: sec.r });
+  assert.equal(unpinnedCount(s, sec, 'a'), 1, 'three still pin only one of two');
+  assert.equal(unpinnedCount(s, sec, 'b'), 1, 'the cloak only helps its owner');
 });
 
 test('Neutron Bombs wipe out all population, no rolls', () => {

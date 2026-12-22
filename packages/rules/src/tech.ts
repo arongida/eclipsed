@@ -39,9 +39,9 @@ export const TECHS: Record<string, Tech> = Object.fromEntries(
     T({ id: 'orbital-tech', name: 'Orbitals', category: 'grid', cost: 6, minCost: 4, text: 'Build Orbitals (4 materials): one more population square for money or science.' }),
     T({ id: 'monolith-tech', name: 'Monoliths', category: 'nano', cost: 10, minCost: 6, text: 'Build Monoliths (10 materials): 3 VP each at the end.' }),
     // Rare techs: one of each in the bag.
-    T({ id: 'phase-cloak', name: 'Phase Cloak', category: 'rare', cost: 7, minCost: 7, text: 'Enemy ships never pin yours.' }),
+    T({ id: 'phase-cloak', name: 'Phase Cloak', category: 'rare', cost: 7, minCost: 7, text: 'It takes 2 enemy ships to pin each of yours.' }),
     T({ id: 'neutron-bombs', name: 'Neutron Bombs', category: 'rare', cost: 6, minCost: 6, text: 'Your ships wipe out all enemy population in a sector they hold alone.' }),
-    T({ id: 'quantum-grid', name: 'Quantum Grid', category: 'rare', cost: 8, minCost: 8, text: '2 more influence discs on your track: lower upkeep and more actions.' }),
+    T({ id: 'quantum-grid', name: 'Quantum Grid', category: 'rare', cost: 12, minCost: 12, text: '2 more influence discs on your track: lower upkeep and more actions.' }),
     T({ id: 'metasynthesis', name: 'Metasynthesis', category: 'rare', cost: 9, minCost: 9, text: 'Settle advanced planets of every kind.' }),
     T({ id: 'sentient-hull', name: 'Sentient Hull', category: 'rare', cost: 7, minCost: 7, text: 'Ship part: +1 hull and +1 to hit, no energy.' }),
     T({ id: 'xeno-archive', name: 'Xeno Archive', category: 'rare', cost: 6, minCost: 6, text: 'Draw a discovery tile at once.' }),

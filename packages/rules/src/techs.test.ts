@@ -8,7 +8,7 @@ import { runCombatPhase, shipStats } from './combat.js';
 import { production, totalDiscs, uncoveredSpaces, upkeep } from './economy.js';
 import { applyMove, buildCost, createGame, scoreBreakdown, upgradeState } from './game.js';
 import { PARTS, SHIP_TYPES, STARTING_BLUEPRINTS, blueprintProblem } from './ships.js';
-import { TECHS } from './tech.js';
+import { TECHS, techCost } from './tech.js';
 import type { GameState, Move, Planet, Resource, Sector } from './types.js';
 
 function must(s: GameState, move: Move, id = 'a'): GameState {
@@ -144,14 +144,18 @@ const CHECKS: Record<string, (id: string) => void> = {
   'orbital-tech': builds('orbital'),
   'monolith-tech': builds('monolith'),
   'phase-cloak': (id) => {
-    for (const cloaked of [false, true]) {
+    // Can a lone ship leave, with this many enemies on it?
+    const leaves = (enemies: number, cloaked: boolean) => {
       let s = game();
       const sec = beside(s, null);
       s.ships.push({ id: 'mine', owner: 'a', type: 'interceptor', q: sec.q, r: sec.r });
-      s.ships.push({ id: 'theirs', owner: 'b', type: 'interceptor', q: sec.q, r: sec.r });
+      for (let i = 0; i < enemies; i++) s.ships.push({ id: `foe${i}`, owner: 'b', type: 'interceptor', q: sec.q, r: sec.r });
       if (cloaked) s = research(s, id);
-      assert.equal(works(s, { type: 'move', moves: [{ shipId: 'mine', path: [{ q: home(s).q, r: home(s).r }] }] }), cloaked);
-    }
+      return works(s, { type: 'move', moves: [{ shipId: 'mine', path: [{ q: home(s).q, r: home(s).r }] }] });
+    };
+    assert.equal(leaves(1, false), false);
+    assert.equal(leaves(1, true), true);
+    assert.equal(leaves(2, true), false);
   },
   'neutron-bombs': (id) => {
     const s = research(game(), id);
@@ -161,6 +165,7 @@ const CHECKS: Record<string, (id: string) => void> = {
     assert.ok(sec.planets.every((p) => p.cube === null), 'one small ship clears all three');
   },
   'quantum-grid': (id) => {
+    assert.equal(techCost(id, []), 12);
     for (const gain of [research, library]) {
       let s = game();
       // Four actions taken already, so there are spaces on the track to cover.
