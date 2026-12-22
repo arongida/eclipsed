@@ -142,7 +142,14 @@ fly secrets set PUBLIC_URL=https://eclipsed.fly.dev \
 fly deploy --ha=false
 ```
 
-After that, `fly deploy` ships a new version.
+After that, every push to `main` deploys itself: GitHub Actions (`.github/workflows/ci.yml`) typechecks, builds and runs all tests, also against a real Postgres, and ships to Fly only if they pass. Pull requests are tested but not deployed. It needs a deploy token once:
+
+```sh
+fly tokens create deploy -x 999999h -a eclipsed   # copy the whole line, including "FlyV1 "
+gh secret set FLY_API_TOKEN -R arongida/eclipsed  # paste it (or: repo Settings > Secrets and variables > Actions)
+```
+
+`fly deploy --ha=false` still works by hand. Players see "Reconnecting…" for a few seconds during a deploy and then carry on.
 
 Keep the app on **one machine** (`--ha=false`). Colyseus keeps open rooms in memory, so two machines would each think they own the same game. The machine stops when nobody is connected and starts again on the next visit; games are safe in Postgres either way.
 
