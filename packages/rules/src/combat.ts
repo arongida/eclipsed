@@ -321,3 +321,43 @@ export function runCombatPhase(s: GameState): void {
     s.log.push({ round: s.round, text: `${p.name} took control of a ${sector.vp} VP sector after the fighting.` });
   }
 }
+
+export interface BattleForecast {
+  /** Chance that `playerId` is the only side left. */
+  win: number;
+  /** Expected material cost of the ships `playerId` loses. */
+  lost: number;
+  /** Expected reputation draws. */
+  draws: number;
+}
+
+/**
+ * Play a battle out many times with made-up dice, to judge it before committing. The dice
+ * come from `seed`, never from the game's own generator: using that one would reveal the
+ * real rolls to come.
+ */
+export function forecastBattle(s: GameState, sector: Sector, ships: Ship[], playerId: string, runs = 24, seed = 1): BattleForecast {
+  const out: BattleForecast = { win: 0, lost: 0, draws: 0 };
+  const cost = (x: Ship) => (x.type ? SHIP_CLASSES[x.type].cost : 0);
+  const start = ships.filter((x) => x.owner === playerId).reduce((a, x) => a + cost(x), 0);
+  const bonus = speciesOf(s.players.find((p) => p.id === playerId)).reputationBonus;
+  for (let i = 0; i < runs; i++) {
+    const trial: GameState = { ...s, ships: ships.map((x) => ({ ...x })), log: [], rngSeed: (seed * 7919 + i * 104729 + 1) >>> 0 };
+    let draws = 0;
+    for (;;) {
+      const mine = trial.ships.some((x) => x.owner === playerId && x.q === sector.q && x.r === sector.r);
+      const foe = trial.ships.find((x) => x.q === sector.q && x.r === sector.r && !friendly(s, playerId, x.owner));
+      if (!mine || !foe) {
+        if (mine) out.win++;
+        break;
+      }
+      const defending = sector.owner === playerId;
+      const { report, kills } = fight(trial, sector, defending ? playerId : foe.owner, defending ? foe.owner : playerId);
+      draws = Math.min(REPUTATION_MAX_DRAW + bonus, draws + 1 + bonus + (kills[playerId] ?? 0));
+      if (!report.winner) break;
+    }
+    out.draws += draws;
+    out.lost += start - trial.ships.filter((x) => x.owner === playerId).reduce((a, x) => a + cost(x), 0);
+  }
+  return { win: out.win / runs, lost: out.lost / runs, draws: out.draws / runs };
+}

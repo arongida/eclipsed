@@ -8,7 +8,7 @@ So far: players join from a link and play 8 rounds of exploring, expanding, rese
 
 To test (or play with fewer friends), the host can **Add a bot** in the lobby, up to 4 seats. Bots get a species nobody has taken and play their own turns on the server, with a short pause between moves so you can follow them (`BOT_DELAY_MS`, default 700). During a game, any player can switch on **Autopilot** under the tools to let the computer play their seat, and switch it off to take over again.
 
-The bot (`packages/rules/src/bot.ts`) plays a plain game: it explores early, claims and settles sectors, researches, builds and upgrades, attacks guards and rivals it clearly outguns, offers and accepts diplomacy, and never spends itself into an upkeep it can't pay. Bots only move while someone has the game open; otherwise they carry on when it is next opened. The tests use the same bot to play whole 4-player games after every change.
+The bot (`packages/rules/src/bot.ts`) gives every action it could take a rough worth in victory points and does the best one. It settles and researches early, refits and builds a fleet, then goes after guards and rivals. It judges a battle by playing it out a couple of dozen times with its own dice (never the game's real ones), gathers ships next to a target before a big attack, walks into sectors left undefended, defends its own (also with reactions), and lets hopeless fleets retreat. It keeps at most one diplomatic partner, turns down weaker neighbours, and never attacks a partner. In the last round it fights for reputation, since ships are worth nothing afterwards. It never spends itself into an upkeep it can't pay if it can help it. Bots only move while someone has the game open; otherwise they carry on when it is next opened. The tests use the same bot to play whole 4-player games after every change.
 
 ## Species
 
@@ -164,8 +164,8 @@ To run the server tests against a real Postgres as well: `TEST_DATABASE_URL=post
 3. **Galaxy & economy:** ringed sector stacks, wormholes, influence discs, upkeep, population tracks, colony ships, trade. ✅
 4. **Ships & combat:** research, blueprints, build/move, combat on the server with an animated replay, Ancients and Guardians, reputation. ✅
 5. **Full round loop:** reactions, first-pass bonus, upkeep and cleanup, final scores with tiebreak. ✅
-6. **Depth & polish:** pixel art ✅, discoveries, Orbitals and Monoliths ✅, animated board feedback ✅, species ✅, rare techs ✅, diplomacy ✅, bots ✅, battle orders ✅, sound ✅.
+6. **Depth & polish:** pixel art ✅, discoveries, Orbitals and Monoliths ✅, animated board feedback ✅, species ✅, rare techs ✅, diplomacy ✅, bots that fight ✅, battle orders ✅, sound ✅.
 
-Ideas after that: smarter bots, sharper text on high-density phone screens, more species and rare techs.
+Ideas after that: sharper text on high-density phone screens, more species and rare techs.
 
 *Eclipse* is a board game by Lautapelit.fi. This is an unofficial fan project and uses none of its art or text.
