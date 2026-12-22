@@ -59,6 +59,9 @@ export class PostgresStore implements GameStore {
 
   constructor(connectionString: string) {
     this.pool = new pg.Pool({ connectionString, max: 5 });
+    // The database may drop idle connections (failover, maintenance). Without a listener
+    // that would crash the process; the pool opens a new connection on the next query.
+    this.pool.on('error', (err) => console.warn('[store] lost an idle database connection:', err.message));
   }
 
   async init(): Promise<void> {

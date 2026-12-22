@@ -146,6 +146,10 @@ After that, `fly deploy` ships a new version.
 
 Keep the app on **one machine** (`--ha=false`). Colyseus keeps open rooms in memory, so two machines would each think they own the same game. The machine stops when nobody is connected and starts again on the next visit; games are safe in Postgres either way.
 
+If the connection drops (a sleeping laptop, a phone in the background, a new deploy), the page shows "Reconnecting…" and rejoins by itself.
+
+To run the server tests against a real Postgres as well: `TEST_DATABASE_URL=postgres://... npm test -w @eclipsed/server`.
+
 ## Roadmap
 
 1. **Skeleton:** rooms, turns, saving, restart-safe. ✅

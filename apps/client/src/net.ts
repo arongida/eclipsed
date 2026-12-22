@@ -69,29 +69,100 @@ export async function fetchGame(id: string): Promise<GameSummary | null> {
 
 type Listener<T> = (value: T) => void;
 
+function joinRoom(gameId: string, name: string): Promise<Room> {
+  return client.joinOrCreate('game', { gameId, token: playerToken(), name });
+}
+
+/** Wait, but stop early when the network returns or the tab is looked at again. */
+function pauseOrWake(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', done);
+      document.removeEventListener('visibilitychange', seen);
+      resolve();
+    };
+    const seen = () => {
+      if (document.visibilityState === 'visible') done();
+    };
+    const timer = setTimeout(done, ms);
+    window.addEventListener('online', done);
+    document.addEventListener('visibilitychange', seen);
+  });
+}
+
 /** The connection to one game, as seen by the scene. */
 export class GameConnection {
   view: PlayerView | null = null;
   private viewListeners = new Set<Listener<PlayerView>>();
   private errorListeners = new Set<Listener<string>>();
 
-  private constructor(private room: Room) {
+  private onlineListeners = new Set<Listener<boolean>>();
+  private room!: Room;
+  private online = false;
+
+  private constructor(
+    private gameId: string,
+    private name: string,
+    room: Room,
+  ) {
+    this.attach(room);
+  }
+
+  static async join(gameId: string, name: string): Promise<GameConnection> {
+    return new GameConnection(gameId, name, await joinRoom(gameId, name));
+  }
+
+  private attach(room: Room) {
+    this.room = room;
+    // We rejoin ourselves: a seat belongs to the player's token, not to one connection,
+    // so joining again works even after the server restarted, which the SDK's own
+    // reconnection can't survive.
+    room.reconnection.enabled = false;
     room.onMessage('view', (v: PlayerView) => {
       this.view = v;
       for (const l of this.viewListeners) l(v);
     });
-    room.onMessage('error', (e: { message: string }) => {
-      for (const l of this.errorListeners) l(e.message);
-    });
+    room.onMessage('error', (e: { message: string }) => this.fail(e.message));
+    room.onLeave(() => void this.rejoin());
+    this.setOnline(true);
   }
 
-  static async join(gameId: string, name: string): Promise<GameConnection> {
-    const room = await client.joinOrCreate('game', { gameId, token: playerToken(), name });
-    return new GameConnection(room);
+  /** The connection dropped (sleep, network change, new deploy): keep trying until it's back. */
+  private async rejoin() {
+    this.setOnline(false);
+    for (let wait = 500; ; wait = Math.min(wait * 2, 10_000)) {
+      await pauseOrWake(wait);
+      try {
+        this.attach(await joinRoom(this.gameId, this.name));
+        return;
+      } catch {
+        // Still unreachable; wait longer and try again.
+      }
+    }
+  }
+
+  private setOnline(online: boolean) {
+    this.online = online;
+    for (const l of this.onlineListeners) l(online);
+  }
+
+  private fail(message: string) {
+    for (const l of this.errorListeners) l(message);
   }
 
   send(move: Move): void {
+    if (!this.online) {
+      this.fail('Not connected right now. Reconnecting…');
+      return;
+    }
     this.room.send('move', move);
+  }
+
+  /** Told `false` when the connection drops and `true` when it's back. */
+  onOnline(l: Listener<boolean>): () => void {
+    this.onlineListeners.add(l);
+    return () => this.onlineListeners.delete(l);
   }
 
   onView(l: Listener<PlayerView>): () => void {

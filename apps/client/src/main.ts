@@ -47,6 +47,8 @@ async function enterGame(id: string, name: string) {
   } finally {
     clearTimeout(slow);
   }
+  const netStatus = document.getElementById('net-status') as HTMLDivElement;
+  connection.onOnline((online) => netStatus.classList.toggle('show', !online));
   setStatus('Drawing the galaxy…');
   new Phaser.Game({
     // WebGL when the browser offers it; plain canvas drawing when it doesn't (for example

@@ -9,6 +9,8 @@
       #game { position: fixed; inset: 0; }
       #boot-status { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); color: #8b97b0; font-size: 16px; text-align: center; max-width: 80vw; pointer-events: none; }
       #boot-status:empty { display: none; }
+      #net-status { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); display: none; padding: 8px 16px; border-radius: 8px; background: #e8c547; color: #05070d; font-weight: 700; font-size: 14px; z-index: 40; }
+      #net-status.show { display: block; }
       #boot-error { position: fixed; left: 12px; right: 12px; bottom: 12px; display: none; padding: 10px 14px; border-radius: 8px; background: #3a1214; border: 1px solid #ff6b5e; color: #ffd6d2; font: 13px ui-monospace, monospace; white-space: pre-wrap; z-index: 50; max-height: 40vh; overflow: auto; }
       #boot-error.show { display: block; }
       #lobby { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 40%, #121a2e, #05070d 70%); }
@@ -125,6 +127,7 @@
     <div id="game"></div>
     <div id="boot-status" role="status">Loading Eclipsed…</div>
     <div id="boot-error" role="alert"></div>
+    <div id="net-status" role="status">Connection lost. Reconnecting…</div>
     <div id="lobby">
       <form class="card" id="lobby-form">
         <h1>ECLIPSED</h1>

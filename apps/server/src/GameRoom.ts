@@ -2,6 +2,7 @@ import { Room, type Client } from '@colyseus/core';
 import { SHIP_TYPES, activePlayer, applyMove, isComputer, isSpecies, nextComputerMove, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
 import { isValidToken, publicIdFromToken } from './identity.js';
 import { services } from './services.js';
+import { VersionConflictError } from './store.js';
 
 export interface JoinOptions {
   gameId: string;
@@ -14,6 +15,8 @@ interface UserData {
   playerId: string;
 }
 
+/** How long bots wait before trying again after a move couldn't be saved. */
+const BOT_RETRY_MS = 5000;
 /** Pause between computer moves so people can follow them (0 in tests). */
 const BOT_DELAY_MS = Number(process.env.BOT_DELAY_MS ?? 700);
 
@@ -30,6 +33,8 @@ export class GameRoom extends Room {
   /** Moves are applied one at a time, in arrival order. */
   private queue: Promise<void> = Promise.resolve();
   private botTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set once the room is gone: a move still being saved then must not wake the bots. */
+  private closed = false;
 
   messages = {
     move: (client: Client, payload: unknown) => {
@@ -65,13 +70,15 @@ export class GameRoom extends Room {
   }
 
   onDispose() {
+    this.closed = true;
     if (this.botTimer) clearTimeout(this.botTimer);
     console.log(`[room] closed game ${this.game?.id}`);
   }
 
   private enqueue(client: Client, move: Move) {
-    this.queue = this.queue.then(() => this.apply(playerOf(client), move, client)).catch((err) => {
+    this.queue = this.queue.then(() => this.apply(playerOf(client), move, client)).catch(async (err) => {
       console.error(`[room] game ${this.game.id}:`, err);
+      await this.reloadAfter(err);
       client.send('error', { message: 'The server could not save that move. Try again.' });
     });
   }
@@ -81,8 +88,8 @@ export class GameRoom extends Room {
    * same queue as everyone else. Runs while the room is open, which it is while anyone
    * has the game up; otherwise they carry on when someone next opens it.
    */
-  private scheduleBots() {
-    if (this.botTimer || !nextComputerMove(this.game)) return;
+  private scheduleBots(delay = BOT_DELAY_MS) {
+    if (this.closed || this.botTimer || !nextComputerMove(this.game)) return;
     this.botTimer = setTimeout(() => {
       this.botTimer = null;
       this.queue = this.queue
@@ -90,8 +97,30 @@ export class GameRoom extends Room {
           const next = nextComputerMove(this.game);
           if (next) await this.apply(next.playerId, next.move, null);
         })
-        .catch((err) => console.error(`[room] game ${this.game.id} bot:`, err));
-    }, BOT_DELAY_MS);
+        .catch(async (err) => {
+          console.error(`[room] game ${this.game.id} bot:`, err);
+          await this.reloadAfter(err);
+          // Try again in a while, or the game would stand still on a bot's turn.
+          this.scheduleBots(BOT_RETRY_MS);
+        });
+    }, delay);
+  }
+
+  /**
+   * The stored game is newer than ours (say, a save went through but its reply got lost).
+   * Take the stored one, or every later move would be refused too.
+   */
+  private async reloadAfter(err: unknown) {
+    if (!(err instanceof VersionConflictError)) return;
+    try {
+      const stored = await services.store.load(this.game.id);
+      if (!stored) return;
+      this.game = stored;
+      this.broadcastViews();
+      this.scheduleBots();
+    } catch (e) {
+      console.error(`[room] game ${this.game.id} reload:`, e);
+    }
   }
 
   private async apply(playerId: string, move: Move, client: Client | null) {
