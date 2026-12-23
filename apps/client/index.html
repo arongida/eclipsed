@@ -112,6 +112,64 @@
       .seg button b { display: block; font-size: 14px; }
       .seg button small { display: block; font-size: 12px; color: #8b97b0; font-weight: 400; margin-top: 2px; }
       .seg button.on { border-color: #e8c547; box-shadow: 0 0 0 1px #e8c547; background: #2a2410; }
+      #battle-dialog h2 { padding-right: 40px; }
+      #battle-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+      #battle-tabs:empty { display: none; }
+      #battle-tabs button { padding: 5px 10px; font-size: 13px; background: #1a2338; color: #8b97b0; }
+      #battle-tabs button.on { color: #e8ecf4; box-shadow: inset 0 -2px 0 #e8c547; }
+      #battle-tabs button.needs { color: #e8c547; }
+      #battle-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+      .bside h3 { margin: 0 0 6px; font-size: 15px; color: var(--own); }
+      .bside h3 small { color: #8b97b0; font-weight: 400; }
+      .bships { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; }
+      .bship { display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px 8px; border: 1px solid #2a3550; border-left: 3px solid var(--own); border-radius: 8px; background: #0b1120; color: #e8ecf4; font-weight: 400; cursor: default; opacity: 1; }
+      .bship .what { flex: 1; min-width: 0; display: block; }
+      .bship b { display: block; font-size: 13px; }
+      .bship small { display: block; min-height: 15px; font-size: 11px; color: #8b97b0; }
+      .bship .pips { display: flex; flex-wrap: wrap; gap: 2px; margin: 3px 0 2px; }
+      .bship .pips i { width: 9px; height: 9px; border-radius: 2px; background: #5fc46a; }
+      .bship .pips i.aimed { background: #e8c547; }
+      .bship .pips i.lost { background: #3a2230; box-shadow: inset 0 0 0 1px #ff6b5e66; }
+      .ship-img { position: relative; flex: none; width: 38px; height: 38px; background: var(--img) center / contain no-repeat; image-rendering: pixelated; isolation: isolate; }
+      .ship-img::after { content: ''; position: absolute; inset: 0; background: var(--own); mix-blend-mode: multiply; -webkit-mask: var(--img) center / contain no-repeat; mask: var(--img) center / contain no-repeat; image-rendering: pixelated; }
+      .bship.acting { background: color-mix(in srgb, var(--own) 16%, #0b1120); }
+      .bship.can { cursor: pointer; border-color: #e8c547aa; }
+      .bship.can:hover { background: #1d2234; }
+      .bship.picked { box-shadow: 0 0 0 2px #e8c547; }
+      #battle-dialog .bship:disabled { opacity: 1; }
+      #battle-dialog .bship.gone { opacity: 0.4; }
+      .bship.bad small { color: #ff8a80; }
+      .bship.away small { color: #e8c547; }
+      .bship.hurt { animation: hurt 0.35s 2; }
+      @keyframes hurt { 25% { transform: translateX(-4px); background: #5a1f24; } 75% { transform: translateX(4px); } }
+      #battle-decision { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: #121b31; font-size: 14px; }
+      #battle-decision:empty { display: none; }
+      #battle-decision.mine { background: #2a2410; box-shadow: inset 0 0 0 1px #e8c54788; }
+      #battle-decision p { margin: 0; color: #d8deea; }
+      #battle-decision .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+      #battle-decision button.quiet { background: #1a2338; color: #e8ecf4; }
+      #battle-decision button:disabled { opacity: 0.5; cursor: default; }
+      .cube.on { box-shadow: 0 0 0 2px #0b1120, 0 0 0 4px #ff8a80; }
+      .cube.money { background: #f0a03c; } .cube.science { background: #e86fa8; } .cube.materials { background: #c08a5e; }
+      .bdice { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+      .die { width: 52px; padding: 2px 0 4px; border-radius: 10px; text-align: center; line-height: 1; color: #05070d; animation: tumble 0.3s ease-out; }
+      .die b { display: block; font-size: 34px; line-height: 36px; font-weight: 400; }
+      .die small { font-size: 10px; font-weight: 700; }
+      .die.d1 { background: #f2d14e; } .die.d2 { background: #f09a3c; } .die.d3 { background: #7db4ff; } .die.d4 { background: #ff7a6e; }
+      .die.miss { background: #2a3550; color: #8b97b0; }
+      .die.on { box-shadow: 0 0 0 2px #0b1120, 0 0 0 4px #fff; }
+      @keyframes tumble { from { transform: rotate(-50deg) scale(0.6); } to { transform: none; } }
+      #battle-log { list-style: none; margin: 0; padding: 0; max-height: 170px; overflow: auto; font-size: 12px; color: #8b97b0; }
+      #battle-log li { padding: 2px 0; }
+      #battle-log .hit { color: #d8deea; } #battle-log .kill { color: #ff8a80; }
+      #battle-log .mark { color: #e8c547; font-weight: 700; margin-top: 4px; }
+      @media (max-width: 720px) {
+        #battle-sides { gap: 8px; }
+        .bships { grid-template-columns: 1fr; }
+        .bship { padding: 5px 6px; gap: 6px; }
+        .ship-img { width: 28px; height: 28px; }
+      }
+      @media (prefers-reduced-motion: reduce) { .die, .bship.hurt { animation: none; } }
       #species-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-top: 12px; }
       .species { --sp: #888; position: relative; padding: 12px 14px 12px; border-radius: 10px; border: 1px solid #2a3550; border-top: 3px solid var(--sp); background: color-mix(in srgb, var(--sp) 6%, #0b1120); cursor: pointer; transition: transform 0.12s, box-shadow 0.12s; }
       .species:hover { transform: translateY(-2px); box-shadow: 0 8px 20px #0008, 0 0 0 1px var(--sp); }
@@ -204,12 +262,24 @@
       <div class="card">
         <button class="close" type="button" aria-label="Close">×</button>
         <h2 id="orders-title">Battle orders</h2>
-        <p>Battles are fought on their own once everyone has passed, so nobody waits on anyone. Your fleets follow these orders in every battle until you change them. Retreating ships pull back to a neighbouring sector you control with no enemies; with none, they fight on.</p>
+        <p>Your fleets follow these orders whenever a battle runs without you: when you choose “Finish on my orders”, when the autopilot plays your seat, or always if you say so here. Retreating ships pull back to a neighbouring sector you control with no enemies; with none, they fight on.</p>
         <div id="orders-groups"></div>
         <div class="row" style="display:flex; gap:8px; margin-top:16px">
           <button id="orders-save" type="button">Save orders</button>
         </div>
         <div class="status" role="status"></div>
+      </div>
+    </div>
+
+    <div id="battle-dialog" class="dialog" role="dialog" aria-labelledby="battle-title">
+      <div class="card">
+        <button class="close" type="button" aria-label="Close">×</button>
+        <h2 id="battle-title">Battle</h2>
+        <div id="battle-tabs"></div>
+        <div id="battle-sides"></div>
+        <div id="battle-decision"></div>
+        <div class="status" role="status"></div>
+        <ul id="battle-log" aria-label="What happened"></ul>
       </div>
     </div>
 

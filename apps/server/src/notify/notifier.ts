@@ -8,6 +8,8 @@ export type GameEvent =
   | { kind: 'gameOver'; game: GameState; online: ReadonlySet<string> }
   /** These players can't pay upkeep and the round is waiting for them. */
   | { kind: 'upkeep'; game: GameState; playerIds: string[]; online: ReadonlySet<string> }
+  /** These players' battles need a decision, and the round is waiting for them. */
+  | { kind: 'battle'; game: GameState; playerIds: string[]; online: ReadonlySet<string> }
   | { kind: 'diplomacy'; game: GameState; from: string; to: string; online: ReadonlySet<string> };
 
 export interface Notifier {
@@ -121,26 +123,40 @@ export function createNotifier(opts: NotifierOptions): Notifier {
           return;
         }
 
-        if (event.kind === 'upkeep') {
+        if (event.kind === 'upkeep' || event.kind === 'battle') {
+          const words =
+            event.kind === 'upkeep'
+              ? {
+                  title: 'Eclipsed: upkeep is waiting for you',
+                  body: `You can't pay upkeep for round ${game.round}. Trade resources or give up sectors to continue.`,
+                  post: `you can't pay upkeep for round ${game.round}. The next round starts once you trade or give up sectors.`,
+                }
+              : {
+                  title: 'Eclipsed: your battle is waiting for you',
+                  body: `The battles of round ${game.round} need your decision. Fight them yourself, or let your orders finish them.`,
+                  post: `the battles of round ${game.round} need your decision.`,
+                };
           const jobs: Promise<void>[] = [];
           const mentions: string[] = [];
           const labels: string[] = [];
           for (const id of event.playerIds) {
             const player = game.players.find((p) => p.id === id);
             if (!player) continue;
+            // A battle asks for many small decisions: don't ping someone who is there making them.
+            if (event.kind === 'battle' && event.online.has(id)) continue;
             const contact = await opts.store.getContact(id);
             if (contact?.discordUserId) mentions.push(contact.discordUserId);
             labels.push(contact?.discordUserId ? `<@${contact.discordUserId}>` : `**${plain(player.name)}**`);
             if (!event.online.has(id)) {
               jobs.push(
-                sendPrivate(player, contact, 'Eclipsed: upkeep is waiting for you', `You can't pay upkeep for round ${game.round}. Trade resources or give up sectors to continue.`, url),
+                sendPrivate(player, contact, words.title, words.body, url),
               );
             }
           }
           if (webhook && labels.length > 0) {
             jobs.push(
-              attempt('Discord upkeep post', () =>
-                opts.discord!.post(webhook, `${labels.join(' and ')}: you can't pay upkeep for round ${game.round}. The next round starts once you trade or give up sectors.\n${url}`, mentions),
+              attempt(`Discord ${event.kind} post`, () =>
+                opts.discord!.post(webhook, `${labels.join(' and ')}: ${words.post}\n${url}`, mentions),
               ),
             );
           }

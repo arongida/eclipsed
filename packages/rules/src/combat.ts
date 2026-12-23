@@ -4,7 +4,7 @@ import { nextRandom, shuffle } from './rng.js';
 import { NO_STATS, NPC_STATS, SHIP_CLASSES, npcStats, blueprintStats, isNpc, type ShipStats } from './ships.js';
 import type { BattleEvent, BattleReport, BattleShip, CombatOrders, GameState, Player, Sector, Ship } from './types.js';
 
-export const DEFAULT_ORDERS: CombatOrders = { target: 'smart', retreat: 'never', claim: true };
+export const DEFAULT_ORDERS: CombatOrders = { target: 'smart', retreat: 'never', claim: true, fight: 'manual' };
 
 export function ordersOf(p: Pick<Player, 'orders'> | undefined): CombatOrders {
   return { ...DEFAULT_ORDERS, ...p?.orders };
@@ -25,9 +25,9 @@ export const REPUTATION_TILES: number[] = [
 const MAX_ENGAGEMENT_ROUNDS = 40;
 
 /** How much a ship is worth to shoot first: bigger ships draw fire. */
-const KIND_VALUE: Record<string, number> = { interceptor: 1, starbase: 1, ancient: 1, cruiser: 2, guardian: 2, dreadnought: 3, gcds: 4 };
+export const KIND_VALUE: Record<string, number> = { interceptor: 1, starbase: 1, ancient: 1, cruiser: 2, guardian: 2, dreadnought: 3, gcds: 4 };
 
-export function shipStats(s: GameState, ship: Ship): ShipStats {
+export function shipStats(s: Pick<GameState, 'players' | 'edition'>, ship: Ship): ShipStats {
   if (isNpc(ship.owner)) return npcStats(ship.owner, s.edition);
   const p = s.players.find((x) => x.id === ship.owner);
   if (!p || !ship.type) return NO_STATS;
@@ -46,18 +46,21 @@ export function contestedSectors(s: GameState): Sector[] {
   });
 }
 
-function roll(s: GameState): number {
+export function roll(s: GameState): number {
   const r = nextRandom(s.rngSeed);
   s.rngSeed = r.seed;
   return Math.floor(r.value * 6) + 1;
 }
 
-interface Unit {
+interface Target {
   ship: Ship;
   stats: ShipStats;
   damage: number;
-  side: 0 | 1;
   alive: boolean;
+}
+
+interface Unit extends Target {
+  side: 0 | 1;
 }
 
 /** A shot hits on a 6, never on a 1, otherwise when roll + computer − shield reaches 6. */
@@ -74,11 +77,11 @@ export function isHit(rollValue: number, computer: number, shield: number): bool
  * - weakest: the ship closest to destruction, to thin out the enemy's numbers.
  * - biggest: always the most valuable ship it can hit.
  */
-function chooseTarget(enemies: Unit[], rollValue: number, computer: number, damage: number, mode: CombatOrders['target'] = 'smart'): Unit | null {
+export function chooseTarget<T extends Target>(enemies: T[], rollValue: number, computer: number, damage: number, mode: CombatOrders['target'] = 'smart'): T | null {
   const hittable = enemies.filter((e) => e.alive && isHit(rollValue, computer, e.stats.shield));
   if (hittable.length === 0) return null;
-  const value = (u: Unit) => KIND_VALUE[shipKind(u.ship)] ?? 1;
-  const left = (u: Unit) => u.stats.hull + 1 - u.damage;
+  const value = (u: Target) => KIND_VALUE[shipKind(u.ship)] ?? 1;
+  const left = (u: Target) => u.stats.hull + 1 - u.damage;
   if (mode === 'weakest') return [...hittable].sort((a, b) => left(a) - left(b) || value(b) - value(a))[0] ?? null;
   if (mode === 'biggest') return [...hittable].sort((a, b) => value(b) - value(a) || b.damage - a.damage)[0] ?? null;
   const kills = hittable.filter((e) => e.damage + damage > e.stats.hull);
@@ -87,7 +90,7 @@ function chooseTarget(enemies: Unit[], rollValue: number, computer: number, dama
 }
 
 /** Expected damage a side deals per round, times how much punishment it can still take. */
-function sidePower(units: Unit[], foes: Unit[]): number {
+export function sidePower(units: Target[], foes: Target[]): number {
   const shield = foes.length ? foes.reduce((a, u) => a + u.stats.shield, 0) / foes.length : 0;
   return units.reduce((sum, u) => {
     const chance = Math.min(5, Math.max(1, 1 + u.stats.computer - shield)) / 6;
@@ -105,7 +108,8 @@ function retreatTarget(s: GameState, sector: Sector, owner: string): Sector | nu
 }
 
 /**
- * Fight one battle between two owners in a sector. Ships fire in initiative order
+ * Fight one battle between two owners in a sector, start to finish: for older games, and
+ * for bots weighing up a battle. Ships fire in initiative order
  * (the defender wins ties) until one side is gone, or neither can hurt the other.
  * Mutates `s.ships` and the random seed; returns the report and who destroyed what.
  */
@@ -226,24 +230,24 @@ function fight(s: GameState, sector: Sector, defender: string, attacker: string)
   return { report, kills, fled };
 }
 
-function bounty(ship: Ship): number {
+export function bounty(ship: Ship): number {
   if (isNpc(ship.owner)) return NPC_STATS[ship.owner].bounty;
   return ship.type ? SHIP_CLASSES[ship.type].bounty : 1;
 }
 
-function ownerName(s: GameState, owner: string): string {
+export function ownerName(s: GameState, owner: string): string {
   if (isNpc(owner)) return NPC_STATS[owner].name + 's';
   return s.players.find((p) => p.id === owner)?.name ?? 'Someone';
 }
 
-/** Draw reputation tiles and keep the best one; the rest go back into the bag. */
 /** Spaces left for reputation tiles, counting the ones ambassadors sit on. */
 export function reputationRoom(p: Pick<Player, 'species' | 'ambassadors'>): number {
   const sp = speciesOf(p);
   return sp.reputationSlots - Math.max(0, (p.ambassadors?.length ?? 0) - sp.ambassadorSlots);
 }
 
-function drawReputation(s: GameState, p: Player, count: number): void {
+/** Draw reputation tiles and keep the best one; the rest go back into the bag. */
+export function drawReputation(s: GameState, p: Player, count: number): void {
   const drawn = s.reputationBag.splice(0, Math.min(count, s.reputationBag.length)).sort((a, b) => b - a);
   if (drawn.length === 0) return;
   const best = drawn[0]!;
@@ -267,11 +271,10 @@ function drawReputation(s: GameState, p: Player, count: number): void {
 }
 
 /**
- * The combat phase, after everyone has passed: every contested sector fights it out,
- * then ships alone in an enemy sector bomb its population, and a lone player may take
- * control of an empty sector their ships hold. All automatic, so nobody waits.
+ * The combat phase as it was in games started before the rules matched Second Dawn: all
+ * automatic. Newer games use `battle.ts`.
  */
-export function runCombatPhase(s: GameState): void {
+export function classicCombatPhase(s: GameState): void {
   s.battles = [];
   // Inner rings first, like the board game resolves sectors in descending order.
   const contested = contestedSectors(s).sort((a, b) => b.vp - a.vp);
@@ -288,12 +291,11 @@ export function runCombatPhase(s: GameState): void {
       const defender = first;
       const newest = (o: string) => Math.max(...shipsAt(s, sector).filter((x) => x.owner === o).map((x) => Number(x.id.slice(1)) || 0));
       const attacker = enemiesOf(defender).sort((a, b) => newest(b) - newest(a))[0]!;
-      const { report, kills, fled } = fight(s, sector, defender, attacker);
+      const { report, kills } = fight(s, sector, defender, attacker);
       for (const o of [defender, attacker]) {
         if (isNpc(o)) continue;
         const bonus = speciesOf(s.players.find((p) => p.id === o)).reputationBonus;
-        drawsBy[o] = Math.min(REPUTATION_MAX_DRAW + bonus, (drawsBy[o] ?? 0) + (s.edition !== 1 && fled.includes(o) ? 0 : 1) + bonus + (kills[o] ?? 0));
-        // Running away with every ship earns nothing for showing up.
+        drawsBy[o] = Math.min(REPUTATION_MAX_DRAW + bonus, (drawsBy[o] ?? 0) + 1 + bonus + (kills[o] ?? 0));
       }
       report.reputationDraws = Object.fromEntries([defender, attacker].filter((o) => !isNpc(o)).map((o) => [o, drawsBy[o] ?? 0]));
       s.battles.push(report);
@@ -318,29 +320,23 @@ export function runCombatPhase(s: GameState): void {
     if (!defender) continue;
     let destroyed = 0;
     const attackerPlayer = s.players.find((p) => p.id === invader);
-    // Destroyed cubes only come back at the end of the round, after production.
-    const grave = s.edition === 1 ? defender.populationOnTrack : (defender.graveyard ??= { money: 0, science: 0, materials: 0 });
-    // Neutron Bombs (and fragile species): armed ships wipe out every cube, no rolls needed.
-    const neutron = (speciesOf(defender).fragile || (!!attackerPlayer?.techs.includes('neutron-bombs') && !defender.techs.includes('bomb-shelters'))) && shipsAt(s, sector).some((x) => shipStats(s, x).cannons.length > 0);
+    // Neutron Bombs: armed ships wipe out every cube, no rolls needed.
+    const neutron = !!attackerPlayer?.techs.includes('neutron-bombs') && shipsAt(s, sector).some((x) => shipStats(s, x).cannons.length > 0);
     for (const planet of neutron ? sector.planets : []) {
       if (!planet.cube) continue;
-      grave[planet.cube] += 1;
+      defender.populationOnTrack[planet.cube] += 1;
       planet.cube = null;
       destroyed++;
     }
     for (const ship of shipsAt(s, sector)) {
       const st = shipStats(s, ship);
-      for (const damage of st.cannons) {
-        if (!sector.planets.some((pl) => pl.cube)) break;
+      for (const _ of st.cannons) {
+        const planet = sector.planets.find((pl) => pl.cube);
+        if (!planet) break;
         if (!isHit(roll(s), st.computer, 0)) continue;
-        // Every point of damage destroys a cube.
-        for (let i = 0; i < (s.edition === 1 ? 1 : damage); i++) {
-          const planet = sector.planets.find((pl) => pl.cube);
-          if (!planet) break;
-          grave[planet.cube!] += 1;
-          planet.cube = null;
-          destroyed++;
-        }
+        defender.populationOnTrack[planet.cube!] += 1;
+        planet.cube = null;
+        destroyed++;
       }
     }
     if (sector.planets.every((pl) => !pl.cube)) {

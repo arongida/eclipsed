@@ -7,6 +7,7 @@ export * from './map.js';
 export * from './ships.js';
 export * from './tech.js';
 export * from './combat.js';
+export * from './battle.js';
 export * from './game.js';
 export * from './discovery.js';
 export * from './species.js';

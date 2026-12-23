@@ -129,7 +129,7 @@ test('games from step 7 load with diplomacy off and rare techs in the bag', () =
   for (const p of s.players as Record<string, unknown>[]) delete p.ambassadors;
   (s as unknown as GameState).techBag = (s as unknown as GameState).techBag.filter((x) => !CLASSIC_RARE_TECHS.includes(x));
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 11);
+  assert.equal(up.schemaVersion, 12);
   assert.equal(up.diplomacy, false);
   assert.ok(CLASSIC_RARE_TECHS.every((id) => up.techBag.includes(id)));
 });

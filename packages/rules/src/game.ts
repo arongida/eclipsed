@@ -10,7 +10,8 @@ import {
   type Edition,
 } from './economy.js';
 import { HEX_DIRECTIONS, hexEquals, type Hex } from './hex.js';
-import { REPUTATION_TILES, reputationRoom, runCombatPhase, shipStats } from './combat.js';
+import { advanceCombat, battleAssign, battleAttack, battleAuto, battleRetreat, bombard, claimSector, runCombatPhase, startCombat } from './battle.js';
+import { REPUTATION_TILES, reputationRoom, shipStats } from './combat.js';
 import {
   directionTo,
   neighborsFor,
@@ -32,7 +33,7 @@ import { BOT_NAMES } from './bot.js';
 import { SHIP_CLASSES, SHIP_TECH, SHIP_TYPES, STARTING_BLUEPRINTS, ancientPartsProblem, blueprintProblem, hullOf, startingBlueprints, PARTS, type Blueprints, type ShipType } from './ships.js';
 import { ADVANCED_PLANET_TECH, CLASSIC_RARE_TECHS, allTechTiles, bestTrack, drawTechs, techCost, techDef, techVp, trackChoices, type TechTrack } from './tech.js';
 import { GUARDED_TILE_IDS, OUTER_SECTORS, RING_TILE_IDS, rotatedWormholes, tile } from './tiles.js';
-import {
+import { type ActionKind,
   MAX_PLAYERS,
   MIN_PLAYERS,
   PLAYER_COLORS,
@@ -82,6 +83,7 @@ export function createGame(id: string, seed: number, now = new Date().toISOStrin
     discoveryTiles: {},
     discoveryBag: [],
     battles: [],
+    combat: null,
     diplomacy: null,
     proposals: [],
     traitor: null,
@@ -160,12 +162,18 @@ export function upgradeState(saved: unknown): GameState | null {
     // v11 matched the numbers to Second Dawn. A running game finishes with the ones it
     // started with; a game still in the lobby gets the new ones.
     const g = s as unknown as GameState;
-    g.schemaVersion = 11;
+    (g as { schemaVersion: number }).schemaVersion = 11;
     g.edition = g.status === 'lobby' ? 2 : 1;
     for (const p of g.players) {
       p.blueprints.starbase = [...STARTING_BLUEPRINTS.starbase];
       if (g.edition === 1) p.species = `classic-${p.species as LobbySpeciesId}`;
     }
+  }
+  if (s?.schemaVersion === 11) {
+    // v12 made battles manual. Saves are never in the middle of the old, automatic ones.
+    const g = s as unknown as GameState;
+    g.schemaVersion = 12;
+    g.combat = null;
     return g;
   }
   return null;
@@ -301,6 +309,18 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
       return placeSector(s, playerId, move.rotation, move.takeControl);
     case 'discardSector':
       return discardSector(s, playerId);
+    case 'battleAttack':
+      return inCombat(s, battleAttack(s, playerId, move));
+    case 'battleRetreat':
+      return inCombat(s, battleRetreat(s, playerId, move, move.to));
+    case 'battleAssign':
+      return inCombat(s, battleAssign(s, playerId, move, move.targets));
+    case 'battleAuto':
+      return inCombat(s, battleAuto(s, playerId, move));
+    case 'bombard':
+      return inCombat(s, bombard(s, playerId, move, move.planets));
+    case 'claimSector':
+      return inCombat(s, claimSector(s, playerId, move, move.take));
     case 'swapSector':
       return swapSector(s, playerId);
     case 'endExplore':
@@ -405,8 +425,9 @@ function setOrders(s: GameState, playerId: string, orders: CombatOrders): string
   if (!orders || !['smart', 'weakest', 'biggest'].includes(orders.target) || !['never', 'outgunned', 'firstLoss'].includes(orders.retreat) || typeof orders.claim !== 'boolean') {
     return 'Unknown combat orders.';
   }
-  me.orders = { target: orders.target, retreat: orders.retreat, claim: orders.claim };
-  return null;
+  if (orders.fight !== undefined && !['manual', 'auto'].includes(orders.fight)) return 'Unknown combat orders.';
+  me.orders = { target: orders.target, retreat: orders.retreat, claim: orders.claim, ...(orders.fight ? { fight: orders.fight } : {}) };
+  return inCombat(s, null);
 }
 
 /** Let the computer play your seat for a while, or take it back. */
@@ -416,7 +437,8 @@ function setAutopilot(s: GameState, playerId: string, on: boolean): string | nul
   if (me.bot) return 'Bots always play themselves.';
   me.autopilot = on;
   s.log.push({ round: s.round, text: on ? `${me.name} handed their seat to the autopilot.` : `${me.name} took their seat back.` });
-  return null;
+  // Battles may have been waiting for them.
+  return inCombat(s, null);
 }
 
 /** Pick a species in the lobby. Each one once per game, except the Terran Union. */
@@ -480,7 +502,7 @@ function newSector(tileId: string, at: Hex, rotation: number, kind: Sector['kind
 }
 
 function addShip(s: GameState, owner: string, type: ShipType | null, at: Hex): void {
-  s.ships.push({ id: `s${s.nextShipId++}`, owner, type, q: at.q, r: at.r });
+  s.ships.push({ id: `s${s.nextShipId++}`, owner, type, q: at.q, r: at.r, ...(s.edition === 1 ? {} : { since: s.version + 1 }) });
 }
 
 /** Non-player ships that start on a tile (Ancients, Guardians, Center Defense). */
@@ -588,6 +610,7 @@ function requireAction(s: GameState, playerId: string, allowReaction = false, ex
   if (s.status !== 'playing') return 'The game is not running.';
   const me = findPlayer(s, playerId);
   if (!me) return 'You are not in this game.';
+  if (s.phase === 'combat') return 'The battles of this round come first.';
   if (s.phase === 'upkeep') return 'The round is in upkeep; actions start again next round.';
   if (s.pending) {
     return s.pending.playerId === playerId ? 'Place or discard your explored sector first.' : 'It is not your turn.';
@@ -604,10 +627,11 @@ function shipDiscount(p: Pick<Player, 'techs'> & Partial<Pick<Player, 'species'>
 }
 
 /** Every action costs a disc from the influence track, which raises upkeep. */
-function spendActionDisc(me: Player): string | null {
+function spendActionDisc(me: Player, action: ActionKind): string | null {
   if (me.discsOnTrack <= 0) return 'No influence discs left: you can only pass.';
   me.discsOnTrack -= 1;
   me.discsOnActions += 1;
+  me.actionDiscs = { ...me.actionDiscs, [action]: (me.actionDiscs?.[action] ?? 0) + 1 };
   return null;
 }
 
@@ -636,7 +660,7 @@ function explore(s: GameState, playerId: string, zone: Hex): string | null {
     // Another sector in the same action: no disc needed.
     s.exploring.left -= 1;
   } else {
-    const err = spendActionDisc(me);
+    const err = spendActionDisc(me, 'explore');
     if (err) return err;
     const extra = activationsFor(me, 'explore') - 1;
     s.exploring = extra > 0 ? { playerId, left: extra } : null;
@@ -764,7 +788,7 @@ function influence(s: GameState, playerId: string, steps: InfluenceStep[]): stri
   if (!Array.isArray(steps) || steps.length > influenceLimit) {
     return `Influence moves at most ${influenceLimit} discs.`;
   }
-  const err = spendActionDisc(me);
+  const err = spendActionDisc(me, 'influence');
   if (err) return err;
 
   const used = new Set<string>();
@@ -901,7 +925,7 @@ function research(s: GameState, playerId: string, techId: string, also?: string,
     market.splice(market.indexOf(id), 1);
     bought.push(`${t.name} for ${cost}`);
   }
-  const err = spendActionDisc(me);
+  const err = spendActionDisc(me, 'research');
   if (err) return err;
   me.storage.science -= total;
   me.techs = after.techs;
@@ -937,7 +961,7 @@ function upgrade(s: GameState, playerId: string, changes: { ship: ShipType; slot
   }
   const ancient = ancientPartsProblem(next, me.ancientParts);
   if (ancient) return ancient;
-  const err = spendActionDisc(me);
+  const err = spendActionDisc(me, 'upgrade');
   if (err) return err;
   me.blueprints = next;
   const placed = changes.filter((c) => c.part !== null).length;
@@ -978,7 +1002,7 @@ function build(s: GameState, playerId: string, builds: { ship: ShipType | Struct
     cost += buildCost(me, b.ship);
   }
   if (me.storage.materials < cost) return `That costs ${cost} materials.`;
-  const err = spendActionDisc(me);
+  const err = spendActionDisc(me, 'build');
   if (err) return err;
   me.storage.materials -= cost;
   const names: string[] = [];
@@ -1032,8 +1056,9 @@ function moveShips(s: GameState, playerId: string, moves: { shipId: string; path
     }
     ship.q = here!.q;
     ship.r = here!.r;
+    if (s.edition !== 1) ship.since = s.version + 1;
   }
-  const err = spendActionDisc(me);
+  const err = spendActionDisc(me, 'move');
   if (err) return err;
   s.ships = work;
   s.log.push({ round: s.round, text: `${me.name} ${me.passed ? 'reacted: ' : ''}moved ${moves.length === 1 ? 'a ship' : `${moves.length} ships`}.` });
@@ -1119,8 +1144,25 @@ export function isShortOnUpkeep(s: Pick<GameState, 'sectors'>, p: Player): boole
 }
 
 /** Everyone has passed: fight, then start upkeep. Upkeep waits only for players who can't pay. */
+/** Everyone has passed: battles first. They go on in `inCombat` as people decide. */
 function endRound(s: GameState): void {
-  runCombatPhase(s);
+  if (s.edition === 1) {
+    runCombatPhase(s);
+    afterCombat(s);
+    return;
+  }
+  s.phase = 'combat';
+  startCombat(s);
+  inCombat(s, null);
+}
+
+/** After anything that may have moved a battle on: play until someone must decide, then upkeep. */
+function inCombat(s: GameState, error: string | null): string | null {
+  if (!error && s.status === 'playing' && s.phase === 'combat' && advanceCombat(s)) afterCombat(s);
+  return error;
+}
+
+function afterCombat(s: GameState): void {
   if (s.edition !== 1) {
     for (const p of s.players) if (!p.eliminated && !s.ships.some((x) => x.owner === p.id) && !s.sectors.some((x) => x.owner === p.id)) eliminate(s, p, 'has no ships or sectors left');
   }
@@ -1164,6 +1206,7 @@ function finishRound(s: GameState): void {
     delete p.graveyard;
     p.discsOnTrack += p.discsOnActions;
     p.discsOnActions = 0;
+    delete p.actionDiscs;
     p.colonyShips = speciesOf(p).colonyShips;
     p.passed = !!p.eliminated;
     p.reactions = !p.eliminated;
@@ -1313,6 +1356,7 @@ function answerDiplomacy(s: GameState, playerId: string, from: string, accept: b
   const i = s.proposals.findIndex((x) => x.from === from && x.to === playerId);
   if (!me || !other || i < 0) return 'No such offer.';
   const offer = s.proposals[i]!;
+  if (accept && s.phase === 'combat') return 'No new relations in the middle of the battles.';
   if (!accept) {
     s.proposals.splice(i, 1);
     s.log.push({ round: s.round, text: `${me.name} declined ${other.name}'s offer of relations.` });
@@ -1387,6 +1431,7 @@ function resolveDiscovery(s: GameState, playerId: string, index: number, keep: b
   if (!me) return 'You are not in this game.';
   const found = Number.isInteger(index) ? me.discoveries[index] : undefined;
   if (!found || found.status !== 'new') return 'No such discovery waiting.';
+  if (s.phase === 'combat') return 'Finish the battles first.';
   const def = DISCOVERIES[found.id];
   if (!def) return 'Unknown discovery.';
   if (keep) {

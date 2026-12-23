@@ -155,3 +155,18 @@ test('diplomacy: the player offered relations is pinged, privately only while aw
   await notifier.notify({ kind: 'diplomacy', game, from: 'alice', to: 'bob', online: new Set(['bob']) });
   assert.equal(sent.email.length, 1, 'no email while Bob is online');
 });
+
+test('battle: players who must decide are pinged, privately only while away', async () => {
+  const { store, notifier, sent } = await setup();
+  const game = startedGame();
+  await store.saveGameSettings({ gameId: game.id, discordWebhookUrl: WEBHOOK });
+  await store.saveContact({ playerId: 'bob', email: 'bob@example.com', discordUserId: '222222222222222222', push: [] });
+
+  await notifier.notify({ kind: 'battle', game, playerIds: ['bob'], online: new Set() });
+  assert.match(sent.discord[0]!.content, /^<@222222222222222222>: the battles of round 1 need your decision/);
+  assert.deepEqual(sent.email, ['bob@example.com: Eclipsed: your battle is waiting for you']);
+
+  await notifier.notify({ kind: 'battle', game, playerIds: ['bob'], online: new Set(['bob']) });
+  assert.equal(sent.discord.length, 1, 'no ping for every decision while Bob is playing');
+  assert.equal(sent.email.length, 1, 'no email while Bob is online');
+});

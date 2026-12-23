@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { reputationRoom, runCombatPhase, shipStats } from './combat.js';
+import { runCombatPhase } from './battle.js';
+import { reputationRoom, shipStats } from './combat.js';
 import { structureCost } from './discovery.js';
 import { production, upkeep } from './economy.js';
 import { activationsFor, applyMove, awardGuardedDiscoveries, buildCost, canAct, canExploreMore, createGame, scoreBreakdown, tradeRate, upgradeState } from './game.js';
@@ -221,7 +222,7 @@ test('games from step 6 load with everyone a Terran', () => {
   s.schemaVersion = 6;
   for (const p of s.players as Record<string, unknown>[]) delete p.species;
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 11);
+  assert.equal(up.schemaVersion, 12);
   assert.equal(up.edition, 1);
   assert.ok(up.players.every((p) => p.species === 'classic-terran'));
 });

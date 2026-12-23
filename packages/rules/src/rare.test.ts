@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runCombatPhase } from './combat.js';
+import { runCombatPhase } from './battle.js';
 import { totalDiscs, upkeep } from './economy.js';
 import { applyMove, createGame } from './game.js';
 import { unpinnedCount } from './map.js';

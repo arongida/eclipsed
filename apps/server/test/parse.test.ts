@@ -69,3 +69,22 @@ test('exploring twice, second sectors, relics and rare tracks are parsed strictl
   assert.equal(parseMove({ type: 'research', tech: 'flex-hull', tracks: 5 }), null);
   assert.deepEqual(parseMove({ type: 'build', builds: [{ ship: 'starbase', q: 1, r: 1 }] }), { type: 'build', builds: [{ ship: 'starbase', q: 1, r: 1 }] });
 });
+
+test('battle moves are parsed strictly', () => {
+  const at = { q: 1, r: 2 };
+  assert.deepEqual(parseMove({ type: 'battleAttack', ...at, extra: 1 }), { type: 'battleAttack', ...at });
+  assert.deepEqual(parseMove({ type: 'battleAuto', ...at }), { type: 'battleAuto', ...at });
+  assert.deepEqual(parseMove({ type: 'battleRetreat', ...at, to: { q: 0, r: 1, x: 2 } }), { type: 'battleRetreat', ...at, to: { q: 0, r: 1 } });
+  assert.equal(parseMove({ type: 'battleRetreat', ...at }), null);
+  assert.deepEqual(parseMove({ type: 'battleAssign', ...at, targets: ['s1', null] }), { type: 'battleAssign', ...at, targets: ['s1', null] });
+  assert.equal(parseMove({ type: 'battleAssign', ...at, targets: [1] }), null);
+  assert.equal(parseMove({ type: 'battleAssign', ...at, targets: 's1' }), null);
+  assert.deepEqual(parseMove({ type: 'bombard', ...at, planets: [0, 2] }), { type: 'bombard', ...at, planets: [0, 2] });
+  assert.equal(parseMove({ type: 'bombard', ...at, planets: ['0'] }), null);
+  assert.deepEqual(parseMove({ type: 'claimSector', ...at, take: false }), { type: 'claimSector', ...at, take: false });
+  assert.equal(parseMove({ type: 'claimSector', ...at }), null);
+  const orders = { target: 'smart', retreat: 'never', claim: true };
+  assert.deepEqual(parseMove({ type: 'setOrders', orders: { ...orders, fight: 'auto' } }), { type: 'setOrders', orders: { ...orders, fight: 'auto' } });
+  assert.deepEqual(parseMove({ type: 'setOrders', orders }), { type: 'setOrders', orders });
+  assert.equal(parseMove({ type: 'setOrders', orders: { ...orders, fight: 'maybe' } }), null);
+});

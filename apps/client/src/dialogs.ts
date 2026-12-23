@@ -35,9 +35,9 @@ import {
   type TechCategory,
 } from '@eclipsed/rules';
 
-const $ = <T extends HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
+export const $ = <T extends HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, children: (Node | string)[] = []): HTMLElementTagNameMap[K] {
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown> = {}, children: (Node | string)[] = []): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   Object.assign(e, props);
   for (const c of children) e.append(c);
@@ -82,7 +82,7 @@ export function partRole(p: ShipPart): { role: string; badges: string[] } {
 }
 
 /** Plain HTML dialogs over the canvas, for screens full of choices. */
-abstract class Dialog {
+export abstract class Dialog {
   protected root: HTMLElement;
   constructor(id: string) {
     this.root = document.getElementById(id)!;
@@ -476,7 +476,11 @@ export class OrdersDialog extends Dialog {
     });
   }
 
-  open(me: Player) {
+  /** Games from before manual battles always follow orders, so they don't offer the choice. */
+  private manual = true;
+
+  open(me: Player, manual = true) {
+    this.manual = manual;
     this.orders = ordersOf(me);
     this.render();
     this.show();
@@ -484,6 +488,14 @@ export class OrdersDialog extends Dialog {
 
   private render() {
     const groups: { key: keyof CombatOrders; title: string; options: [CombatOrders[keyof CombatOrders], string, string][] }[] = [
+      {
+        key: 'fight',
+        title: 'Who fights your battles',
+        options: [
+          ['manual', 'I do', 'You attack, retreat and aim every die yourself. The round waits for you.'],
+          ['auto', 'My orders do', 'Battles run by themselves on the orders below. Nobody waits.'],
+        ],
+      },
       {
         key: 'target',
         title: 'Who your ships shoot',
@@ -514,6 +526,7 @@ export class OrdersDialog extends Dialog {
     const box = $('#orders-groups', this.root);
     box.replaceChildren();
     for (const g of groups) {
+      if (g.key === 'fight' && !this.manual) continue;
       const row = el('div', { className: 'seg' });
       for (const [value, label, help] of g.options) {
         const on = this.orders[g.key] === value;

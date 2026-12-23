@@ -1,5 +1,5 @@
 import { Room, type Client } from '@colyseus/core';
-import { SHIP_TYPES, TECH_CATEGORIES, activePlayer, applyMove, isComputer, isSpecies, nextComputerMove, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
+import { SHIP_TYPES, TECH_CATEGORIES, activePlayer, applyMove, combatWaiting, isComputer, isSpecies, nextComputerMove, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
 import { isValidToken, publicIdFromToken } from './identity.js';
 import { services } from './services.js';
 import { VersionConflictError } from './store.js';
@@ -134,6 +134,7 @@ export class GameRoom extends Room {
     }
     const before = activePlayer(this.game)?.id;
     const shortBefore = new Set(this.game.phase === 'upkeep' ? this.game.upkeepPending : []);
+    const fightingBefore = new Set(combatWaiting(this.game));
     // Save first: a move only happens once it is safely stored.
     await services.store.save(result.state, this.game.version);
     this.game = result.state;
@@ -151,6 +152,10 @@ export class GameRoom extends Room {
     const newlyShort = this.game.phase === 'upkeep' ? this.game.upkeepPending.filter((id) => !shortBefore.has(id) && human(id)) : [];
     if (newlyShort.length > 0) {
       void services.notifier.notify({ kind: 'upkeep', game: this.game, playerIds: newlyShort, online });
+    }
+    const called = combatWaiting(this.game).filter((id) => !fightingBefore.has(id) && human(id));
+    if (called.length > 0) {
+      void services.notifier.notify({ kind: 'battle', game: this.game, playerIds: called, online });
     }
     if (move.type === 'proposeDiplomacy' && human(move.to)) {
       void services.notifier.notify({ kind: 'diplomacy', game: this.game, from: playerId, to: move.to, online });
@@ -283,7 +288,35 @@ export function parseMove(payload: unknown): Move | null {
       const o = (m.orders ?? {}) as Record<string, unknown>;
       const target = ['smart', 'weakest', 'biggest'].find((x) => x === o.target) as 'smart' | 'weakest' | 'biggest' | undefined;
       const retreat = ['never', 'outgunned', 'firstLoss'].find((x) => x === o.retreat) as 'never' | 'outgunned' | 'firstLoss' | undefined;
-      return target && retreat && typeof o.claim === 'boolean' ? { type: 'setOrders', orders: { target, retreat, claim: o.claim } } : null;
+      return target && retreat && typeof o.claim === 'boolean' && (o.fight === undefined || o.fight === 'manual' || o.fight === 'auto')
+        ? { type: 'setOrders', orders: { target, retreat, claim: o.claim, ...(o.fight ? { fight: o.fight } : {}) } }
+        : null;
+    }
+    case 'battleAttack':
+    case 'battleAuto': {
+      const h = hexOf(m);
+      return h ? { type: m.type, ...h } : null;
+    }
+    case 'battleRetreat': {
+      const h = hexOf(m);
+      const to = hexOf(m.to);
+      return h && to ? { type: 'battleRetreat', ...h, to } : null;
+    }
+    case 'battleAssign': {
+      const h = hexOf(m);
+      if (!h || !Array.isArray(m.targets) || m.targets.length > 200) return null;
+      const targets = m.targets as unknown[];
+      return targets.every((t): t is string | null => t === null || (typeof t === 'string' && t.length < 40)) ? { type: 'battleAssign', ...h, targets } : null;
+    }
+    case 'bombard': {
+      const h = hexOf(m);
+      if (!h || !Array.isArray(m.planets) || m.planets.length > 16) return null;
+      const planets = (m.planets as unknown[]).map((x) => (Number.isInteger(x) ? (x as number) : null));
+      return planets.every((x): x is number => x !== null) ? { type: 'bombard', ...h, planets } : null;
+    }
+    case 'claimSector': {
+      const h = hexOf(m);
+      return h && typeof m.take === 'boolean' ? { type: 'claimSector', ...h, take: m.take } : null;
     }
     case 'setAutopilot':
       return typeof m.on === 'boolean' ? { type: 'setAutopilot', on: m.on } : null;

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isHit, runCombatPhase } from './combat.js';
+import { runCombatPhase } from './battle.js';
+import { isHit } from './combat.js';
 import { applyMove, buildCost, canAct, createGame, scores, upgradeState, viewFor } from './game.js';
 import { explorableZones, reachableSectors, sectorAt, unpinnedCount } from './map.js';
 import { DISCOVERIES } from './discovery.js';
@@ -25,6 +26,8 @@ function game(seed = 42): GameState {
   let s = createGame('g1', seed);
   s = must(s, 'a', { type: 'join', name: 'Áron' });
   s = must(s, 'b', { type: 'join', name: 'Bence' });
+  // Battles by hand have their own tests (battles.test.ts): here everyone fights on orders.
+  for (const id of ['a', 'b']) s = must(s, id, { type: 'setOrders', orders: { target: 'smart', retreat: 'never', claim: true, fight: 'auto' } });
   return must(s, 'a', { type: 'start' });
 }
 
@@ -381,7 +384,7 @@ test('games from step 3 are upgraded with ships and a market', () => {
   for (const k of ['ships', 'nextShipId', 'techMarket', 'techBag', 'reputationBag', 'battles']) delete old[k];
   for (const p of old.players as Record<string, unknown>[]) for (const k of ['techs', 'blueprints', 'reputation']) delete p[k];
   const up = upgradeState(old)!;
-  assert.equal(up.schemaVersion, 11);
+  assert.equal(up.schemaVersion, 12);
   assert.deepEqual(up.players[0]!.discoveries, []);
   assert.ok(up.techMarket.length > 0);
   assert.ok(up.ships.some((x) => x.owner === 'gcds'));

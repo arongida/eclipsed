@@ -109,7 +109,7 @@ test('a bot answers an invasion by building where the enemy is', () => {
 test('bots set their own retreat orders; a person on autopilot keeps theirs', () => {
   const s = front(['cruiser'], []);
   s.players[0]!.orders = { target: 'biggest', retreat: 'never', claim: false };
-  assert.deepEqual(botMove(s, 'a'), { type: 'setOrders', orders: { target: 'biggest', retreat: 'outgunned', claim: false } });
+  assert.deepEqual(botMove(s, 'a'), { type: 'setOrders', orders: { target: 'biggest', retreat: 'outgunned', claim: false, fight: 'manual' } });
   s.players[0]!.bot = false;
   s.players[0]!.autopilot = true;
   assert.notEqual(botMove(s, 'a')?.type, 'setOrders');

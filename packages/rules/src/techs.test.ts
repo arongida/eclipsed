@@ -4,7 +4,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runCombatPhase, shipStats } from './combat.js';
+import { runCombatPhase } from './battle.js';
+import { shipStats } from './combat.js';
 import { production, totalDiscs, uncoveredSpaces, upkeep } from './economy.js';
 import { activationsFor, applyMove, createGame, scoreBreakdown, upgradeState } from './game.js';
 import { explorableZones } from './map.js';
@@ -339,7 +340,7 @@ test('saved games missing the 2 discs of a Quantum Grid get them back', () => {
   const broken = structuredClone(s) as unknown as Record<string, unknown>;
   broken.schemaVersion = 9;
   const up = upgradeState(broken)!;
-  assert.equal(up.schemaVersion, 11);
+  assert.equal(up.schemaVersion, 12);
   assert.equal(me(up).discsOnTrack, me(s).discsOnTrack + 2);
   // A healthy save stays as it is.
   const healthy = structuredClone(up) as unknown as Record<string, unknown>;

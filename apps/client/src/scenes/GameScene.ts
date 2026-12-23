@@ -34,6 +34,7 @@ import {
   buildCost,
   canAct,
   canReact,
+  combatWaiting,
   findPath,
   hexCorners,
   hexToPixel,
@@ -54,6 +55,7 @@ import {
   unpinnedCount,
   upkeep,
   upkeepBalance,
+  type ActionKind,
   type BattleReport,
   type Hex,
   type InfluenceStep,
@@ -69,8 +71,19 @@ import {
 import { sound, type Sfx } from '../sound';
 import { Starfield } from '../Starfield';
 import { OrdersDialog, ResearchDialog, SpeciesDialog, UpgradeDialog, gunSummary, speciesStyle, techUse } from '../dialogs';
+import { BattleDialog, kindName } from '../battle-dialog';
 import type { GameConnection } from '../net';
 import { ACCENT, CENTER_FILL, DANGER, EDGE, FONT, INK, MUTED, PLAYER_COLORS, RESOURCE_COLORS, RESOURCE_CSS, SECTOR_FILL, WORMHOLE } from '../theme';
+
+/** The action spaces, in the order of the player board. */
+const ACTIONS: { kind: ActionKind; name: string }[] = [
+  { kind: 'explore', name: 'Explore' },
+  { kind: 'influence', name: 'Influence' },
+  { kind: 'research', name: 'Research' },
+  { kind: 'upgrade', name: 'Upgrade' },
+  { kind: 'build', name: 'Build' },
+  { kind: 'move', name: 'Move' },
+];
 
 const PANEL_WIDTH = 340;
 /** Below this width the panel and the map take turns on screen. */
@@ -114,6 +127,7 @@ export class GameScene extends Phaser.Scene {
   private upgradeDialog!: UpgradeDialog;
   private speciesDialog!: SpeciesDialog;
   private ordersDialog!: OrdersDialog;
+  private battleDialog!: BattleDialog;
   private seenBattles = '';
   private summaryShown = false;
   /** Player we're choosing a cube to offer relations to. */
@@ -148,6 +162,7 @@ export class GameScene extends Phaser.Scene {
 
   preload() {
     const art = ['background', 'planet-money', 'planet-science', 'planet-materials', 'planet-wild', 'planet-ring', 'planet-orbital', 'structure-monolith', 'discovery'];
+    for (const a of ACTIONS) art.push(`action-${a.kind}`);
     for (const k of ['interceptor', 'cruiser', 'dreadnought', 'starbase', 'ancient', 'guardian', 'gcds']) art.push(`ship-${k}`, `ship-${k}-glow`);
     for (const key of art) this.load.image(key, `/art/${key}.png`);
   }
@@ -155,7 +170,7 @@ export class GameScene extends Phaser.Scene {
   create() {
     // Pixel art stays crisp when scaled up; text and shapes keep smooth edges.
     for (const key of this.textures.getTextureKeys()) {
-      if (key.startsWith('ship-') || key.startsWith('planet-') || key.startsWith('structure-') || key === 'discovery' || key === 'background') this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
+      if (key.startsWith('ship-') || key.startsWith('planet-') || key.startsWith('structure-') || key.startsWith('action-') || key === 'discovery' || key === 'background') this.textures.get(key).setFilter(Phaser.Textures.FilterMode.NEAREST);
     }
     this.stars = new Starfield(this, this.add.image(0, 0, 'background').setOrigin(0.5));
     this.board = this.add.container(0, 0);
@@ -183,6 +198,7 @@ export class GameScene extends Phaser.Scene {
     this.upgradeDialog = new UpgradeDialog((m) => this.send(m));
     this.speciesDialog = new SpeciesDialog((m) => this.send(m));
     this.ordersDialog = new OrdersDialog((m) => this.send(m));
+    this.battleDialog = new BattleDialog((m) => this.send(m));
 
     this.connection.onView((v) => {
       if (v.pending?.tileId !== this.view?.pending?.tileId) this.rotationIndex = 0;
@@ -192,10 +208,17 @@ export class GameScene extends Phaser.Scene {
       const me = this.me();
       // Leave a mode once it no longer applies (e.g. the turn moved on).
       if (this.mode.kind !== 'trade' && (!me || !(canAct(v, me.id) || canReact(v, me.id)))) this.mode = { kind: 'idle' };
-      const battleKey = JSON.stringify(v.battles.map((b) => [b.round, b.q, b.r, b.events.length]));
+      this.battleDialog.update(v);
+      const needed = (x: PlayerView | null) => !!x?.you && combatWaiting(x).includes(x.you);
+      if (needed(v) && !needed(previous) && !this.battleDialog.isOpen) {
+        this.closeReplay();
+        this.battleDialog.open(v);
+      }
+      // Battles that are over; while some are still being fought there's nothing to announce yet.
+      const battleKey = v.combat ? this.seenBattles : JSON.stringify(v.battles.map((b) => [b.round, b.q, b.r, b.events.length]));
       if (battleKey !== this.seenBattles) {
         this.seenBattles = battleKey;
-        if (!firstView && v.battles.length > 0) this.showToast(`${v.battles.length} battle${v.battles.length === 1 ? ' was' : 's were'} fought. Watch them from the panel.`, '#e8c547');
+        if (!firstView && v.battles.length > 0 && !this.battleDialog.isOpen) this.showToast(`${v.battles.length} battle${v.battles.length === 1 ? ' was' : 's were'} fought. Watch the replay from the panel.`, '#e8c547');
       }
       this.redraw();
       if (!previous) window.dispatchEvent(new Event('eclipsed:drawn'));
@@ -205,7 +228,10 @@ export class GameScene extends Phaser.Scene {
         this.time.delayedCall(previous ? 1500 : 300, () => this.showSummary(v));
       }
     });
-    this.connection.onError((message) => this.showToast(message));
+    this.connection.onError((message) => {
+      this.battleDialog.refused(message);
+      this.showToast(message);
+    });
     this.scale.on('resize', () => this.redraw());
     this.input.keyboard?.on('keydown-ESC', () => {
       this.closeReplay();
@@ -252,7 +278,10 @@ export class GameScene extends Phaser.Scene {
       if (st) this.anchors.storage[r] = up(st);
     }
     this.anchors.discs = this.anchors.discs.map(up);
-    if (this.anchors.actions) this.anchors.actions = up(this.anchors.actions);
+    for (const a of ACTIONS) {
+      const pt = this.anchors.actions[a.kind];
+      if (pt) this.anchors.actions[a.kind] = up(pt);
+    }
     if (this.anchors.discoveryCard) this.anchors.discoveryCard = up(this.anchors.discoveryCard);
     this.drawViewControls(boardWidth, height, showBoard);
   }
@@ -327,6 +356,10 @@ export class GameScene extends Phaser.Scene {
     for (const sector of v.sectors) {
       if (resolvingUpkeep && sector.owner === me!.id) {
         this.drawSector(v, sector, { highlight: 'target', onClick: () => this.confirmGiveUp(me!, sector) });
+        continue;
+      }
+      if (v.combat && (v.combat.fights.some((f) => !f.done && sameHex(f, sector)) || v.combat.choices.some((c) => sameHex(c, sector)))) {
+        this.drawSector(v, sector, { highlight: 'target', onClick: () => this.battleDialog.open(v, sector) });
         continue;
       }
       if (shipping && mode.kind === 'build') {
@@ -587,6 +620,10 @@ export class GameScene extends Phaser.Scene {
       b.setX(this.scale.width - b.width - 10);
       if (!this.panelOpen && this.view && (canAct(this.view, this.view.you ?? '') || canExploreMore(this.view, this.view.you ?? '') || canReact(this.view, this.view.you ?? ''))) {
         b.setBackgroundColor(ACCENT).setColor('#05070d').setText('Your turn ▶');
+        b.setX(this.scale.width - b.width - 10);
+      }
+      if (!this.panelOpen && this.view?.you && combatWaiting(this.view).includes(this.view.you)) {
+        b.setBackgroundColor(ACCENT).setColor('#05070d').setText('Your battle ▶');
         b.setX(this.scale.width - b.width - 10);
       }
     }
@@ -886,7 +923,7 @@ export class GameScene extends Phaser.Scene {
     text(
       v.status === 'lobby' ? 'Lobby'
       : v.status === 'finished' ? 'Game over'
-      : `Round ${v.round} of ${ROUNDS}${v.phase === 'upkeep' ? ' · upkeep' : ''} · sectors left: I ${v.stackCounts[1]}, II ${v.stackCounts[2]}, III ${v.stackCounts[3]}`,
+      : `Round ${v.round} of ${ROUNDS}${v.phase === 'upkeep' ? ' · upkeep' : v.phase === 'combat' ? ' · battles' : ''} · sectors left: I ${v.stackCounts[1]}, II ${v.stackCounts[2]}, III ${v.stackCounts[3]}`,
       12,
       MUTED,
     );
@@ -898,6 +935,7 @@ export class GameScene extends Phaser.Scene {
       const status =
         v.status === 'lobby' ? (p.id === v.hostId ? 'host' : '')
         : v.phase === 'upkeep' ? (v.upkeepPending.includes(p.id) ? 'short on upkeep' : 'ready')
+        : v.phase === 'combat' ? (combatWaiting(v).includes(p.id) ? 'in battle' : '')
         : p.eliminated ? 'out of the game' : p.passed ? (active ? 'reacting' : 'passed') : active ? 'playing' : '';
       const hiddenRep = p.id !== v.you && v.status !== 'finished' && p.reputation.length > 0 ? ` +${p.reputation.length}?` : '';
       // Two lines: name and score/status, then species (and autopilot) in small type.
@@ -956,6 +994,7 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (me && v.status !== 'lobby') y = this.drawPlayerBoard(me, x, y, w, v.status === 'playing');
+    if (me && v.status === 'playing') y = this.drawActionSpaces(v, me, x, y, w);
 
     // Discoveries waiting for a decision: use the reward, or keep it face down for VP.
     if (me && v.status === 'playing') {
@@ -974,8 +1013,8 @@ export class GameScene extends Phaser.Scene {
         this.panel.add(this.add.text(x + 44, y + 18, def.text, { fontFamily: FONT, fontSize: '12px', color: INK, wordWrap: { width: w - 54 } }));
         y += 44;
         const row: ButtonSpec[] = [
-          { label: 'Use it', onClick: () => this.send({ type: 'resolveDiscovery', index, keep: false }) },
-          { label: `Keep for ${DISCOVERY_VP} VP`, onClick: () => this.send({ type: 'resolveDiscovery', index, keep: true }), kind: 'secondary' },
+          { label: 'Use it', onClick: () => this.send({ type: 'resolveDiscovery', index, keep: false }), kind: v.combat ? 'disabled' : 'primary' },
+          { label: `Keep for ${DISCOVERY_VP} VP`, onClick: () => this.send({ type: 'resolveDiscovery', index, keep: true }), kind: v.combat ? 'disabled' : 'secondary' },
         ];
         // Buttons are indented inside the card.
         let bx = x + 10;
@@ -1000,7 +1039,13 @@ export class GameScene extends Phaser.Scene {
 
     if (me && v.status === 'playing' && v.diplomacy) this.drawDiplomacy(v, me, text, buttonRow);
 
-    if (v.status === 'playing' && me && v.phase === 'upkeep') {
+    if (v.status === 'playing' && v.phase === 'combat') {
+      const waiting = combatWaiting(v);
+      const others = v.players.filter((p) => waiting.includes(p.id) && p.id !== v.you).map((p) => p.name);
+      if (me && waiting.includes(me.id)) text('Your battle is waiting for you.', 14, ACCENT, true);
+      if (others.length) text(`Waiting for ${others.join(' and ')} in battle. The next round starts when every battle is over.`, 13, MUTED);
+      buttonRow([{ label: me && waiting.includes(me.id) ? 'Fight' : 'See the battles', onClick: () => this.battleDialog.open(v), kind: me && waiting.includes(me.id) ? 'primary' : 'secondary' }]);
+    } else if (v.status === 'playing' && me && v.phase === 'upkeep') {
       if (v.upkeepPending.includes(me.id)) {
         const short = -upkeepBalance(me);
         text(`Upkeep: you are ${short} money short. Trade resources into money, or click one of your sectors on the map to give it up. The next round starts when everyone can pay.`, 13, DANGER);
@@ -1072,7 +1117,9 @@ export class GameScene extends Phaser.Scene {
       tools.push({ label: this.mode.kind === 'trade' ? 'Close trade' : `Trade ${tradeRate(me)}:1`, onClick: () => this.setMode(this.mode.kind === 'trade' ? { kind: 'idle' } : { kind: 'trade' }), kind: 'secondary' });
     }
     if (v.status !== 'lobby') tools.push({ label: 'Techs', onClick: () => me && this.research.open(v, me, canAct(v, me.id)), kind: me ? 'secondary' : 'disabled' });
-    if (v.battles.length > 0) tools.push({ label: `Battles (${v.battles.length})`, onClick: () => this.playReplay(v.battles, 0), kind: 'secondary' });
+    // One still being fought is on the battle table instead.
+    const over = v.battles.filter((b) => !b.live);
+    if (over.length > 0) tools.push({ label: `Replays (${over.length})`, onClick: () => this.playReplay(over, 0), kind: 'secondary' });
     if (me) tools.push({ label: 'Notifications', onClick: () => this.openNotifications(v), kind: 'secondary' });
     tools.push({
       // Labels say what a click does, so a muted game reads as "turn it on".
@@ -1092,7 +1139,7 @@ export class GameScene extends Phaser.Scene {
         this.redraw();
       },
     });
-    if (me && v.status === 'playing') tools.push({ label: 'Battle orders', onClick: () => this.ordersDialog.open(me), kind: 'secondary' });
+    if (me && v.status === 'playing') tools.push({ label: 'Battle orders', onClick: () => this.ordersDialog.open(me, v.edition >= 2), kind: 'secondary' });
     if (me && v.status === 'playing') {
       tools.push({ label: me.autopilot ? 'Autopilot: on' : 'Autopilot', onClick: () => this.send({ type: 'setAutopilot', on: !me.autopilot }), kind: me.autopilot ? 'primary' : 'secondary' });
     }
@@ -1231,18 +1278,6 @@ export class GameScene extends Phaser.Scene {
       }
     }
     y += 26;
-    // Discs spent on actions come back at the end of the round.
-    this.anchors.actions = { x: inner + 176, y: y + 7 };
-    if (me.discsOnActions > 0) {
-      small(inner, y, 'On actions (back at round end):', MUTED, 11, 0);
-      const ag = this.add.graphics();
-      this.panel.add(ag);
-      for (let i = 0; i < me.discsOnActions; i++) {
-        ag.fillStyle(discColor, 0.85).fillCircle(inner + 176 + i * 14, y + 7, 5);
-      }
-      y += 18;
-    }
-
     // Colony ships, techs, reputation.
     const cs = this.add.graphics();
     this.panel.add(cs);
@@ -1273,6 +1308,90 @@ export class GameScene extends Phaser.Scene {
     }
     box.fillStyle(0x121b31, 0.96).fillRoundedRect(x, top, w, y - top, 8);
     return y + 10;
+  }
+
+  /**
+   * The six action spaces of your player board. A disc spent on an action sits on its space
+   * until the round ends. On your turn, tapping a space takes that action.
+   */
+  private drawActionSpaces(v: PlayerView, me: Player, x: number, top: number, w: number): number {
+    const color = PLAYER_COLORS[me.color];
+    const free = !me.autopilot && !v.pending && !canExploreMore(v, me.id) && me.discsOnTrack > 0;
+    const anyShips = v.ships.some((s) => s.owner === me.id && s.type !== 'starbase');
+    const acting = free && canAct(v, me.id);
+    const reacting = free && canReact(v, me.id);
+    const start: Record<ActionKind, () => void> = {
+      explore: () => this.setMode({ kind: 'explore' }),
+      influence: () => this.setMode({ kind: 'influence', steps: [] }),
+      research: () => this.research.open(v, me, true),
+      upgrade: () => this.upgradeDialog.open(me),
+      build: () => this.setMode({ kind: 'build', ship: 'interceptor', builds: [] }),
+      move: () => this.setMode({ kind: 'move', moves: [], selected: null }),
+    };
+    const gap = 6;
+    const tw = (w - gap * 2) / 3;
+    const th = 80;
+    let y = top;
+    ACTIONS.forEach((a, i) => {
+      const tx = x + (i % 3) * (tw + gap);
+      const ty = y + Math.floor(i / 3) * (th + gap);
+      const on =
+        (acting && (a.kind !== 'explore' || exploreTargets(v, me.id).length > 0) && (a.kind !== 'move' || anyShips)) ||
+        (reacting && (a.kind === 'upgrade' || a.kind === 'build' || (a.kind === 'move' && anyShips)));
+      const picked = this.mode.kind === a.kind;
+      const g = this.add.graphics();
+      this.panel.add(g);
+      const paint = (hover: boolean) => {
+        g.clear();
+        g.fillStyle(picked ? 0x2a2410 : hover ? 0x22304f : on ? 0x18233d : 0x0e1526, 1).fillRoundedRect(tx, ty, tw, th, 8);
+        g.lineStyle(picked || hover ? 2 : 1, picked || on ? 0xe8c547 : EDGE, picked || hover ? 1 : on ? 0.6 : 1).strokeRoundedRect(tx, ty, tw, th, 8);
+        // The groove the discs lie in.
+        g.fillStyle(0x05070d, 0.75).fillRoundedRect(tx + 6, ty + th - 26, tw - 12, 20, 10);
+      };
+      paint(false);
+      const alpha = on || picked ? 1 : 0.5;
+      this.panel.add(this.add.image(tx + 24, ty + 26, `action-${a.kind}`).setScale(2).setAlpha(alpha));
+      const label = this.add.text(tx + 42, ty + 10, a.name, { fontFamily: FONT, fontSize: '11px', color: INK, fontStyle: 'bold' }).setAlpha(alpha);
+      this.panel.add(label);
+      if (label.width > tw - 46) label.setScale((tw - 46) / label.width);
+      this.panel.add(this.add.text(tx + 42, ty + 26, `×${activationsFor(me, a.kind)}`, { fontFamily: FONT, fontSize: '12px', color: MUTED }).setAlpha(alpha));
+
+      const discs = me.actionDiscs?.[a.kind] ?? 0;
+      const r = 7;
+      // Discs overlap like a slid stack once they no longer fit side by side.
+      const step = discs > 1 ? Math.min(r * 2 + 3, (tw - 16 - r * 2) / (discs - 1)) : 0;
+      const dg = this.add.graphics();
+      this.panel.add(dg);
+      for (let d = 0; d < discs; d++) {
+        const cx = tx + 8 + r + d * step, cy = ty + th - 16;
+        dg.fillStyle(0x05070d, 0.9).fillCircle(cx, cy + 1.5, r);
+        dg.fillStyle(color, 1).fillCircle(cx, cy, r);
+        dg.lineStyle(1, 0xffffff, 0.45).strokeCircle(cx, cy, r - 2.5);
+        dg.lineStyle(1, 0x05070d, 0.9).strokeCircle(cx, cy, r);
+      }
+      this.anchors.actions[a.kind] = { x: tx + 8 + r + Math.max(0, discs - 1) * step, y: ty + th - 16 };
+
+      if (on) {
+        const hit = this.add.zone(tx, ty, tw, th).setOrigin(0).setInteractive({ useHandCursor: true });
+        hit.on('pointerover', () => paint(true));
+        hit.on('pointerout', () => paint(false));
+        hit.on('pointerup', () => {
+          if (this.dragged) return;
+          sound.play('click');
+          if (picked) this.setMode({ kind: 'idle' });
+          else start[a.kind]();
+        });
+        this.panel.add(hit);
+      }
+    });
+    y += th * 2 + gap + 8;
+    // Discs spent before the game kept track of which action they went to.
+    const loose = me.discsOnActions - ACTIONS.reduce((n, a) => n + (me.actionDiscs?.[a.kind] ?? 0), 0);
+    if (loose > 0) {
+      this.panel.add(this.add.text(x, y, `${loose} more disc${loose === 1 ? '' : 's'} spent earlier this round`, { fontFamily: FONT, fontSize: '11px', color: MUTED }));
+      y += 18;
+    }
+    return y + 4;
   }
 
   private drawActions(v: PlayerView, me: Player, text: (t: string, size?: number, color?: string) => unknown, buttonRow: (b: ButtonSpec[]) => void) {
@@ -1337,29 +1456,15 @@ export class GameScene extends Phaser.Scene {
       ]);
       return;
     }
-    const anyShips = v.ships.some((s) => s.owner === me.id);
     if (reacting) {
-      text('Reaction turn: you have passed, but may Upgrade, Build or Move once (it uses a disc), or skip.', 13, ACCENT);
-      buttonRow([
-        { label: 'Upgrade', onClick: () => this.upgradeDialog.open(me), kind: hasDisc ? 'primary' : 'disabled' },
-        { label: 'Build', onClick: () => this.setMode({ kind: 'build', ship: 'interceptor', builds: [] }), kind: hasDisc ? 'primary' : 'disabled' },
-        { label: 'Move', onClick: () => this.setMode({ kind: 'move', moves: [], selected: null }), kind: hasDisc && anyShips ? 'primary' : 'disabled' },
-      ]);
+      text('Reaction turn: you have passed, but may Upgrade, Build or Move once above (it takes a disc), or skip.', 13, ACCENT);
       buttonRow([
         { label: 'Skip', onClick: () => this.send({ type: 'skipReaction' }), kind: 'secondary' },
         { label: 'No more reactions', onClick: () => this.send({ type: 'skipReaction', rest: true }), kind: 'secondary' },
       ]);
       return;
     }
-    text(hasDisc ? 'Your turn. Each action uses an influence disc, which raises upkeep.' : 'Your turn. No discs left: you can only pass.', 13, ACCENT);
-    buttonRow([
-      { label: 'Explore', onClick: () => this.setMode({ kind: 'explore' }), kind: hasDisc && exploreTargets(v, me.id).length > 0 ? 'primary' : 'disabled' },
-      { label: 'Influence', onClick: () => this.setMode({ kind: 'influence', steps: [] }), kind: hasDisc ? 'primary' : 'disabled' },
-      { label: 'Research', onClick: () => this.research.open(v, me, true), kind: hasDisc ? 'primary' : 'disabled' },
-      { label: 'Upgrade', onClick: () => this.upgradeDialog.open(me), kind: hasDisc ? 'primary' : 'disabled' },
-      { label: 'Build', onClick: () => this.setMode({ kind: 'build', ship: 'interceptor', builds: [] }), kind: hasDisc ? 'primary' : 'disabled' },
-      { label: 'Move', onClick: () => this.setMode({ kind: 'move', moves: [], selected: null }), kind: hasDisc && anyShips ? 'primary' : 'disabled' },
-    ]);
+    text(hasDisc ? 'Your turn: pick an action above. It takes an influence disc, which raises upkeep.' : 'Your turn. No discs left: you can only pass.', 13, ACCENT);
     buttonRow([
       { label: 'Pass', onClick: () => this.send({ type: 'pass' }), kind: 'secondary' },
       { label: 'Pass, no reactions', onClick: () => this.send({ type: 'pass', reactions: false }), kind: 'secondary' },
@@ -1507,10 +1612,12 @@ export class GameScene extends Phaser.Scene {
         else this.fadeOut(this.discToken(this.ownerColor(old.owner)), at, stagger());
       }
     }
-    if (me && prevMe && me.discsOnActions > prevMe.discsOnActions && this.anchors.actions) {
+    if (me && prevMe && me.discsOnActions > prevMe.discsOnActions) {
       const from = this.anchors.discs[uncoveredSpaces({ ...prevMe, discsOnTrack: prevMe.discsOnTrack - discsTaken })];
-      const to = { x: this.anchors.actions.x + (me.discsOnActions - 1) * 14, y: this.anchors.actions.y };
-      if (from) this.fly(this.discToken(this.ownerColor(me.id), 5), from, to, stagger(), undefined, undefined, 'disc');
+      for (const a of ACTIONS) {
+        const to = this.anchors.actions[a.kind];
+        if (from && to && (me.actionDiscs?.[a.kind] ?? 0) > (prevMe.actionDiscs?.[a.kind] ?? 0)) this.fly(this.discToken(this.ownerColor(me.id), 7), from, to, stagger(), undefined, undefined, 'disc');
+      }
     }
 
     if (me && prevMe) {
@@ -1557,7 +1664,11 @@ export class GameScene extends Phaser.Scene {
     if (me && prevMe) {
       const mine = (v: PlayerView) => canAct(v, me.id) || canReact(v, me.id);
       const short = (v: PlayerView) => v.phase === 'upkeep' && v.upkeepPending.includes(me.id);
-      if (mine(after) && !mine(before)) {
+      const fighting = (v: PlayerView) => combatWaiting(v).includes(me.id);
+      if (fighting(after) && !before.combat) {
+        this.banner('Battle!', DANGER);
+        sound.play('turn');
+      } else if (mine(after) && !mine(before)) {
         this.banner(me.passed ? 'Reaction turn' : 'Your turn');
         sound.play('turn');
       } else if (short(after) && !short(before)) {
@@ -1855,11 +1966,11 @@ export class GameScene extends Phaser.Scene {
         frame.lineStyle(2, this.ownerColor(side.owner), 1).strokeRoundedRect(tx, ty, colW / 3 - 8, 52, 6);
         const b = this.add.container(0, 0, [frame]);
         this.shipSprite(b, ship.kind, side.owner, tx + colW / 3 - 30, ty + 18, 26);
-        const name = ship.kind in NPC_STATS ? NPC_STATS[ship.kind as 'ancient'].name : SHIP_CLASSES[ship.kind as ShipType]?.name ?? ship.kind;
+        const name = kindName(ship.kind);
         const label = this.add.text(tx + 6, ty + 5, name, { fontFamily: FONT, fontSize: '12px', color: INK });
         const bar = this.add.graphics();
         this.overlay.add([b, label, bar]);
-        const t = { box: b, bar, x: tx, y: ty, hp: ship.hull + 1, damage: 0, label, dead: false };
+        const t = { box: b, bar, x: tx, y: ty, hp: ship.hull + 1, damage: ship.damage ?? 0, label, dead: false };
         tokens.set(ship.id, t);
         this.drawHp(t, colW / 3 - 20);
       });
@@ -1906,6 +2017,11 @@ export class GameScene extends Phaser.Scene {
       }
       if (e.kind === 'missiles') {
         roundText.setText('Missiles away!');
+        return;
+      }
+      if (e.kind === 'leaving') {
+        dice.setText('Retreating').setColor(ACCENT);
+        detail.setText(`${this.ownerLabel(e.owner)} turns ${e.ships.length === 1 ? 'a ship' : `${e.ships.length} ships`} around; they leave the next time they act`);
         return;
       }
       if (e.kind === 'retreat') {
@@ -1984,7 +2100,7 @@ export class GameScene extends Phaser.Scene {
     for (const side of battle.sides) {
       const s = side.ships.find((x) => x.id === id);
       if (s) {
-        const kind = s.kind in NPC_STATS ? NPC_STATS[s.kind as 'ancient'].name : SHIP_CLASSES[s.kind as ShipType]?.name ?? s.kind;
+        const kind = kindName(s.kind);
         return `${isNpc(side.owner) ? '' : `${this.ownerLabel(side.owner)}'s `}${kind}`;
       }
     }
@@ -2045,10 +2161,11 @@ interface Anchors {
   track: Record<Resource, Point[]>;
   storage: Partial<Record<Resource, Point>>;
   discs: Point[];
-  actions: Point | null;
+  /** Where the newest disc sits on each action space. */
+  actions: Partial<Record<ActionKind, Point>>;
   discoveryCard: Point | null;
 }
 
 function emptyAnchors(): Anchors {
-  return { planets: new Map(), sectors: new Map(), sectorDiscs: new Map(), track: { money: [], science: [], materials: [] }, storage: {}, discs: [], actions: null, discoveryCard: null };
+  return { planets: new Map(), sectors: new Map(), sectorDiscs: new Map(), track: { money: [], science: [], materials: [] }, storage: {}, discs: [], actions: {}, discoveryCard: null };
 }

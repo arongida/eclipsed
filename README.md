@@ -14,7 +14,7 @@ The bot (`packages/rules/src/bot.ts`) gives every action it could take a rough w
 
 New games follow the numbers of **Eclipse: Second Dawn for the Galaxy**: income and upkeep tracks, species starting positions, tech prices and copies, ship parts, sectors, discoveries, Ancients, Guardians and the Galactic Center. Names, descriptions, art and code are our own. What is different on purpose:
 
-- Battles run by themselves on standing orders, so nobody waits: you don't assign each hit or choose a retreat turn by turn.
+- Battles in different sectors are fought side by side instead of one after another, so nobody waits for a fight they aren't in. The rules inside each battle are the board game's: you attack or retreat with each ship type and aim every die.
 - Upkeep and colony ships don't need turns; everyone settles theirs at the same time.
 - Up to 4 players. Diplomacy can also be switched on with 3.
 - The optional modules (warp portals, rift cannons) are left out.
@@ -39,7 +39,7 @@ All their numbers live in `packages/rules/src/species.ts`.
 
 ## How a round plays
 
-- **Actions, one per turn.** Each action takes an influence disc off your track, and every disc off the track raises your upkeep. When you can't (or don't want to) act any more, pass. The first to pass starts the next round.
+- **Actions, one per turn.** Each action has its own space on your board: the influence disc you spend goes from your track onto that space and stays there until the round ends, and every disc off the track raises your upkeep. When you can't (or don't want to) act any more, pass. The first to pass starts the next round.
   - **Explore:** pick an empty zone that a wormhole of one of your sectors points to, and draw a sector from that ring's stack (I inner, II middle, III outer). Turn it so a wormhole meets a wormhole of yours, then place it (and take control with another disc) or discard it. Only some of the outer sectors are in play (5, 8 or 14 for 2, 3 or 4 players), so the galaxy runs out.
   - **Influence:** up to 2 times, put a disc on an uncontrolled sector connected to yours by a wormhole, or take a disc back from one of your sectors. Also readies up to 2 colony ships.
   - **Research:** buy one tech from the shared market with science. Each tech you own in a category (military, grid, nano) makes the next one there cheaper; a track holds 7. The market refills each round from a hidden bag.
@@ -48,7 +48,14 @@ All their numbers live in `packages/rules/src/species.ts`.
   - **Move:** up to 2 times (3 for Terrans), move one ship as far as its drive allows through wormholes. Each hostile ship pins one of yours, and entering a sector with hostile ships ends the move.
 - **Passing:** the first to pass gets +2 money and starts the next round. After passing you still get turns as they come round, for **reactions**: Upgrade, Build or Move with one activation (it still uses a disc), or skip. "Pass, no reactions" skips them for the round. The action phase ends the moment the last player passes.
 - **Any time in the action phase, not just on your turn:** use colony ships to move population cubes onto planets in your sectors (more cubes off a track = more production), and trade any resource at your species' rate (usually 3:1).
-- **Combat, once everyone has passed:** every sector with ships of different sides fights, automatically, on the server. Missiles go first, once. Then ships fire in initiative order (the defender wins ties); a die hits on 6, never on 1, otherwise when roll + computer − the target's shields reaches 6. So that nobody waits on anyone, each player sets standing **battle orders** (under the tools, any time): who their ships shoot (smart: finish off what a hit can destroy, else the most valuable; weakest first; or biggest first), when they retreat (never, when clearly outgunned, or after the first loss: survivors pull back after the round to a neighbouring sector they control with no enemies, and fight on if there is none), and whether ships left alone in an empty sector take control of it. If neither side can hurt the other, the attacker has to leave. Ships alone in an enemy sector then bomb its population: every point of damage destroys a cube, which returns to its owner's track at the end of the round. Everyone who fought draws reputation tiles (more for kills), keeping the best one, hidden from others. Every battle can be replayed shot by shot from the panel.
+- **Combat, once everyone has passed:** every sector with ships of different sides is a battle, fought by hand on the battle table. All of them run side by side, and the next round starts when the last one is over.
+  - Missiles go first, once. Then ship types act in initiative order (the defender wins ties). When yours act you **attack** or **retreat**.
+  - A die hits on 6, never on 1, otherwise when roll + computer − the target's shields reaches 6. All dice of a ship type are rolled together, and you choose which ship each one hits; targets are filled in for you to start with. If there is nothing to choose, the game doesn't ask.
+  - Retreating ships leave the next time they would act, to a connected sector you control with no enemies in it. Until then they can be shot. If neither side can hurt the other, the attacker has to leave or loses the ships.
+  - With more than two sides, the latest arrivals fight first and whoever controls the sector fights last. Damage stays until combat is over.
+  - Ships alone in an enemy sector then bomb its population: every point of damage destroys a cube, and you pick which. The cubes return to their owner's track at the end of the round. You may then take an empty sector with a disc.
+  - Everyone who fought draws reputation tiles (more for kills, none for showing up if you ran away with everything), keeping the best one, hidden from others.
+- **Battle orders** (under the tools, any time) fight for you when you'd rather not: press "Finish on my orders" in a battle, or set them to fight all your battles. They say who your ships shoot, when they retreat, and whether to take empty sectors. Bots and the autopilot use them too. Players are pinged when a battle needs them and they don't have the game open. Every finished battle can be replayed shot by shot. Games started before the numbers were matched to the board game keep their old automatic battles.
 - **Upkeep, after combat:** upkeep is paid from money production plus storage. Anyone who can't pay chooses how to cover it: trade science or materials into money, and/or give up sectors of their choice (click them on the map). All short players do this at the same time, and the round waits until nobody is short; players who can pay don't have to do anything. Short players are pinged on Discord, email or push. Someone who can't pay even then is out of the game, as is anyone left without ships and sectors. Then science and materials come in, discs on actions come back and colony ships are readied.
 - **Guardians:** Ancients live in some explored sectors, Guardians hold the starting zones nobody uses, and a Center Defense ship guards the Galactic Center. You can't take those sectors until you beat them.
 - **Discoveries:** some sectors hide a face-down discovery tile (marked with a gold hex). Exploring an unguarded one hands it to the explorer at once; under guards (always the case for guarded sectors and the Galactic Center) it goes, after combat, to whoever holds the sector once the guards are gone. Each tile is either **used** for its reward (a resource cache, a free tech from the market, a derelict Cruiser, a one-off ancient ship part, an Orbital or a Monolith) or **kept** face down for 2 VP. You decide any time; tiles never decided on count as kept. What a kept tile was stays secret.
@@ -92,7 +99,7 @@ Open **Notifications** in the game's side panel.
 
 | Channel | Who sets it up | When it fires |
 |---|---|---|
-| **Discord** | The host pastes a channel webhook URL for the game. Each player can add their Discord user ID to be @mentioned. | Every turn (and reaction turn), upkeep you have to settle, offers of diplomatic relations, and game over, in that channel. |
+| **Discord** | The host pastes a channel webhook URL for the game. Each player can add their Discord user ID to be @mentioned. | Every turn (and reaction turn), upkeep you have to settle, battles that need you while you're away, offers of diplomatic relations, and game over, in that channel. |
 | **Email** | Each player adds their address. | The same events, only while you don't have the game open. |
 | **Browser push** | Each player clicks "Turn on for this browser" (once per device). | Same as email. Works with every tab closed. |
 
@@ -176,7 +183,7 @@ To run the server tests against a real Postgres as well: `TEST_DATABASE_URL=post
 3. **Galaxy & economy:** ringed sector stacks, wormholes, influence discs, upkeep, population tracks, colony ships, trade. ✅
 4. **Ships & combat:** research, blueprints, build/move, combat on the server with an animated replay, Ancients and Guardians, reputation. ✅
 5. **Full round loop:** reactions, first-pass bonus, upkeep and cleanup, final scores with tiebreak. ✅
-6. **Depth & polish:** pixel art ✅, discoveries, Orbitals and Monoliths ✅, animated board feedback ✅, species ✅, rare techs ✅, diplomacy ✅, bots that fight ✅, battle orders ✅, sound ✅.
+6. **Depth & polish:** pixel art ✅, discoveries, Orbitals and Monoliths ✅, animated board feedback ✅, species ✅, rare techs ✅, diplomacy ✅, bots that fight ✅, battle orders ✅, battles by hand ✅, sound ✅.
 
 Ideas after that: sharper text on high-density phone screens, more species and rare techs.
 

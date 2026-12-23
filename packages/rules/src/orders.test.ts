@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_ORDERS, ordersOf, runCombatPhase } from './combat.js';
+import { runCombatPhase } from './battle.js';
+import { DEFAULT_ORDERS, ordersOf } from './combat.js';
 import { applyMove, createGame } from './game.js';
 import type { GameState, Move, Sector } from './types.js';
 

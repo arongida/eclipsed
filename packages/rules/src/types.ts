@@ -1,9 +1,10 @@
+import type { Hex } from './hex.js';
 import type { StructureKind } from './discovery.js';
 import type { LobbySpeciesId, SpeciesId } from './species.js';
 import type { Blueprints, NpcKind, ShipType } from './ships.js';
 
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -25,7 +26,7 @@ export type GameStatus = 'lobby' | 'playing' | 'finished';
  * upkeep: everyone has passed; players who can't pay upkeep trade and/or give up
  * sectors, all at the same time, and the next round starts once nobody is short.
  */
-export type GamePhase = 'actions' | 'upkeep';
+export type GamePhase = 'actions' | 'combat' | 'upkeep';
 
 /** Ring I is next to the centre, II around it, III is everything further out. */
 export type Ring = 1 | 2 | 3;
@@ -53,6 +54,8 @@ export interface Player {
   discsOnTrack: number;
   /** Discs spent on actions this round; they come back at cleanup. */
   discsOnActions: number;
+  /** Which actions those discs are on. Missing for discs spent before this was recorded. */
+  actionDiscs?: Partial<Record<ActionKind, number>>;
   /** Face-up colony ships. */
   colonyShips: number;
   /** Researched techs, by id. */
@@ -87,6 +90,8 @@ export interface CombatOrders {
   retreat: 'never' | 'outgunned' | 'firstLoss';
   /** Take control of an empty sector your ships hold alone after the fighting (it uses a disc). */
   claim: boolean;
+  /** manual (the default): you decide in your battles; auto: these orders do, and nobody waits for you. */
+  fight?: 'manual' | 'auto';
 }
 
 export interface Ambassador {
@@ -120,6 +125,8 @@ export interface Ship {
   type: ShipType | null;
   q: number;
   r: number;
+  /** The move (state version) it came to this sector on, to tell who was there first. */
+  since?: number;
 }
 
 export interface BattleShip {
@@ -128,12 +135,16 @@ export interface BattleShip {
   /** 'interceptor', 'cruiser', 'dreadnought', or an NPC kind. */
   kind: string;
   hull: number;
+  /** Damage it brought along from an earlier battle this phase. */
+  damage?: number;
 }
 
 export type BattleEvent =
   | { kind: 'round'; n: number }
   /** Missiles go first, once. */
   | { kind: 'missiles' }
+  /** Ships turned to run: they leave the next time they'd act, and can be shot until then. */
+  | { kind: 'leaving'; owner: string; ships: string[] }
   /** Ships of `owner` pulled out to a neighbouring sector they control. */
   | { kind: 'retreat'; owner: string; ships: string[]; q: number; r: number }
   | {
@@ -144,6 +155,8 @@ export type BattleEvent =
       damage: number;
       hit: boolean;
       destroyed: boolean;
+      /** Which die of the volley this was. */
+      die?: number;
     };
 
 export interface BattleReport {
@@ -155,9 +168,70 @@ export interface BattleReport {
   events: BattleEvent[];
   /** Owner left standing, or null if nobody could hurt anyone. */
   winner: string | null;
+  /** Still being fought. */
+  live?: true;
   /** Reputation tiles each player drew (values stay secret). */
   reputationDraws: Record<string, number>;
 }
+
+/** One die (or one point of a split one), waiting for a target. */
+export interface BattleDie {
+  shooter: string;
+  /** Number of the die in this volley; split dice share it. */
+  die: number;
+  roll: number;
+  damage: number;
+}
+
+/** A contested sector in the combat phase, and where its current battle stands. */
+export interface Fight {
+  q: number;
+  r: number;
+  defender: string;
+  attacker: string;
+  /** Index of the current battle's report in `battles`. */
+  report: number;
+  /** Engagement round; 0 while missiles fly. */
+  round: number;
+  /** Ship types in the order they act this round, and whose turn it is. */
+  order: { owner: string; kind: string }[];
+  at: number;
+  /** The decision the battle is waiting for. */
+  waiting: { playerId: string; step: 'activate'; kind: string } | { playerId: string; step: 'assign'; kind: string; dice: BattleDie[] } | null;
+  /** Ship types on their way out ("owner|kind"), and where to. */
+  retreating: Record<string, Hex>;
+  /** Damage taken by ship. It stays for the whole combat phase. */
+  damage: Record<string, number>;
+  kills: Record<string, number>;
+  /** Sides whose last ships ran away. */
+  fled: string[];
+  /** Ships each side started with. */
+  start: Record<string, number>;
+  /** Reputation tiles to draw once the fighting is over. */
+  draws: Record<string, number>;
+  /** Players who left this battle to their standing orders. */
+  auto: string[];
+  done: boolean;
+}
+
+/** Something to decide after the battles. */
+export type CombatChoice =
+  /** Pick which cubes your hits destroy. */
+  | { kind: 'bombard'; q: number; r: number; playerId: string; hits: number }
+  /** Take the sector, or not. */
+  | { kind: 'claim'; q: number; r: number; playerId: string };
+
+export interface CombatState {
+  stage: 'battles' | 'bombard' | 'claim';
+  fights: Fight[];
+  choices: CombatChoice[];
+  /** Sectors whose population came under attack, with the cubes they had. */
+  bombed: { q: number; r: number; playerId: string; cubes: number }[];
+  /** Everyone on their orders: nobody is asked anything. */
+  auto?: boolean;
+}
+
+export type ActionKind = 'explore' | 'influence' | 'research' | 'upgrade' | 'build' | 'move';
 
 export interface Planet {
   /** 'wild' takes a cube of any type; 'orbital' (from an Orbital structure) takes money or science. */
@@ -211,7 +285,7 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 11;
+  schemaVersion: 12;
   /** Which numbers and tiles this game uses: 1 = started before the rules matched Second Dawn. */
   edition: 1 | 2;
   id: string;
@@ -252,6 +326,8 @@ export interface GameState {
   discoveryBag: string[];
   /** Battles fought in the last combat phase, for replays. */
   battles: BattleReport[];
+  /** The combat phase in progress. */
+  combat: CombatState | null;
   /** Diplomacy: chosen by the host in the lobby (null = the default, on with 4 players). */
   diplomacy: boolean | null;
   proposals: DiplomacyProposal[];
@@ -311,6 +387,16 @@ export type Move =
   | { type: 'build'; builds: { ship: ShipType | StructureKind; q: number; r: number }[] }
   | { type: 'resolveDiscovery'; index: number; keep: boolean }
   | { type: 'move'; moves: { shipId: string; path: { q: number; r: number }[] }[] }
+  /** Your ship type's turn in a battle: fire everything it has. */
+  | { type: 'battleAttack'; q: number; r: number }
+  /** Or start pulling that type out to a sector of yours. */
+  | { type: 'battleRetreat'; q: number; r: number; to: Hex }
+  /** A target for every die you rolled; null for a die that can't hit anything. */
+  | { type: 'battleAssign'; q: number; r: number; targets: (string | null)[] }
+  /** Leave the rest of one battle to your orders. */
+  | { type: 'battleAuto'; q: number; r: number }
+  | { type: 'bombard'; q: number; r: number; planets: number[] }
+  | { type: 'claimSector'; q: number; r: number; take: boolean }
   | { type: 'pass'; reactions?: boolean }
   /** A passed player's reaction turn: do nothing now (and, with `rest`, for the rest of the round). */
   | { type: 'skipReaction'; rest?: boolean };
