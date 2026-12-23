@@ -129,6 +129,8 @@ export class GameScene extends Phaser.Scene {
   private speciesDialog!: SpeciesDialog;
   private ordersDialog!: OrdersDialog;
   private battleDialog!: BattleDialog;
+  /** Asked to leave the lobby; go to the start page once the server agrees. */
+  private leaving = false;
   private seenBattles = '';
   private summaryShown = false;
   /** Player we're choosing a cube to offer relations to. */
@@ -202,6 +204,14 @@ export class GameScene extends Phaser.Scene {
     this.battleDialog = new BattleDialog((m) => this.send(m));
 
     this.connection.onView((v) => {
+      if (this.leaving && !v.you) {
+        // Back to the start page.
+        const home = new URL(location.href);
+        home.searchParams.delete('game');
+        location.assign(home);
+        return;
+      }
+      if (!v.you) this.speciesDialog.close();
       if (v.pending?.tileId !== this.view?.pending?.tileId) this.rotationIndex = 0;
       const firstView = !this.view;
       const previous = this.view;
@@ -230,6 +240,7 @@ export class GameScene extends Phaser.Scene {
       }
     });
     this.connection.onError((message) => {
+      this.leaving = false;
       this.battleDialog.refused(message);
       this.showToast(message);
     });
@@ -323,7 +334,7 @@ export class GameScene extends Phaser.Scene {
     if (v.status === 'lobby') {
       this.board.add(
         this.add
-          .text(width / 2, height / 2, v.you === v.hostId ? 'Pick your species, invite your friends, then start the game.' : 'Pick your species while the host gets everyone in.', { fontFamily: FONT, fontSize: '20px', color: MUTED, align: 'center', wordWrap: { width: width - 60 } })
+          .text(width / 2, height / 2, v.removed ? 'The host removed you from this game.' : !v.you ? 'You are not in this game.' : v.you === v.hostId ? 'Pick your species, invite your friends, then start the game.' : 'Pick your species while the host gets everyone in.', { fontFamily: FONT, fontSize: '20px', color: MUTED, align: 'center', wordWrap: { width: width - 60 } })
           .setOrigin(0.5),
       );
       return;
@@ -946,6 +957,10 @@ export class GameScene extends Phaser.Scene {
           .text(x + w, y, [v.status === 'lobby' ? '' : `${sc[p.id] ?? 0}${hiddenRep} VP`, status].filter(Boolean).join(' · '), { fontFamily: FONT, fontSize: '13px', color: active ? ACCENT : MUTED })
           .setOrigin(1, 0),
       );
+      if (v.status === 'lobby' && v.you === v.hostId && p.id !== v.you) {
+        const b = this.button(x, y, 'Remove', () => this.send({ type: 'kick', playerId: p.id }), 'secondary');
+        b.setX(x + w - b.width);
+      }
       const sp = speciesStyle(p.species ?? 'terran');
       const sub = this.add.text(x + 18, y + 18, `${sp.mark} ${SPECIES[p.species ?? 'terran'].name}`, { fontFamily: FONT, fontSize: '11px', color: sp.color });
       this.panel.add(sub);
@@ -973,11 +988,12 @@ export class GameScene extends Phaser.Scene {
       const dipLabel = v.players.length < 3 ? 'Diplomacy: needs 3+ players' : `Diplomacy: ${dipOn ? 'on' : 'off'}${v.diplomacy === null ? ' (default)' : ''}`;
       if (me && me.id === v.hostId) {
         // Bots fill empty seats, for testing or for a game with fewer friends.
-        const bots = v.players.filter((p) => p.bot);
         buttonRow([
           { label: 'Add a bot', onClick: () => this.send({ type: 'addBot' }), kind: v.players.length >= 4 ? 'disabled' : 'secondary' },
-          ...bots.map((b) => ({ label: `Remove ${b.name.replace(' (bot)', '')}`, onClick: () => this.send({ type: 'removeBot', playerId: b.id }), kind: 'secondary' as const })),
         ]);
+        // Removed by mistake? Their link works again after this.
+        const kicked = v.kicked ?? [];
+        if (kicked.length) buttonRow(kicked.map((k) => ({ label: `Let ${k.name} back in`, onClick: () => this.send({ type: 'unkick', playerId: k.id }), kind: 'secondary' as const })));
         buttonRow([{ label: dipLabel, onClick: () => this.send({ type: 'setDiplomacy', on: !dipOn }), kind: v.players.length < 3 ? 'disabled' : 'secondary' }]);
       } else {
         text(dipLabel, 12, MUTED);
@@ -991,7 +1007,24 @@ export class GameScene extends Phaser.Scene {
         // Each browser is its own player, so a second browser on the same computer isn't the host.
         text(`Only the host${host ? `, ${host.name},` : ''} can add bots and start the game.`, 12, MUTED);
       }
-      if (!me) text('The lobby is full or closed; you are watching.', 13, MUTED);
+      if (me) {
+        buttonRow([
+          {
+            label: 'Leave game',
+            onClick: () => {
+              this.leaving = true;
+              this.send({ type: 'leave' });
+            },
+            kind: 'secondary',
+          },
+        ]);
+      } else if (v.removed) {
+        text('The host removed you from this game.', 13, DANGER);
+      } else {
+        const full = v.players.length >= 4;
+        text(full ? 'The lobby is full; you are watching.' : 'You are watching.', 13, MUTED);
+        if (!full) buttonRow([{ label: 'Join this game', onClick: () => this.connection.takeSeat() }]);
+      }
     }
 
     if (me && v.status !== 'lobby') y = this.drawPlayerBoard(me, x, y, w, v.status === 'playing');

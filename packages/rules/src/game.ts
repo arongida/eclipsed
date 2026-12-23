@@ -184,6 +184,8 @@ export function viewFor(state: GameState, playerId: string | null): PlayerView {
   const { stacks, rngSeed: _seed, techBag, reputationBag: _rep, discoveryTiles: _tiles, discoveryBag: _bag, ...visible } = state;
   const stackCounts = { 1: stacks[1].length, 2: stacks[2].length, 3: stacks[3].length };
   const view = structuredClone({ ...visible, stackCounts, techBagCount: techBag.length, you: playerId });
+  // Only the host can let people back in, so only they get the list.
+  if (state.hostId !== playerId || !playerId) delete view.kicked;
   if (state.status !== 'finished') {
     delete view.scoreHistory;
     for (const p of view.players) {
@@ -288,7 +290,14 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
     case 'addBot':
       return addBot(s, playerId);
     case 'removeBot':
-      return removeBot(s, playerId, move.playerId);
+      if (!findPlayer(s, move.playerId)?.bot) return 'That is not a bot.';
+      return kick(s, playerId, move.playerId);
+    case 'kick':
+      return kick(s, playerId, move.playerId);
+    case 'unkick':
+      return unkick(s, playerId, move.playerId);
+    case 'leave':
+      return leave(s, playerId);
     case 'setOrders':
       return setOrders(s, playerId, move.orders);
     case 'setAutopilot':
@@ -359,6 +368,7 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
 function join(s: GameState, playerId: string, rawName: string): string | null {
   if (s.status !== 'lobby') return 'The game has already started.';
   if (s.players.some((p) => p.id === playerId)) return 'You are already in this game.';
+  if (s.kicked?.some((k) => k.id === playerId)) return 'The host removed you from this game.';
   if (s.players.length >= MAX_PLAYERS) return 'The game is full.';
   const name = String(rawName ?? '').trim().slice(0, 24) || `Player ${s.players.length + 1}`;
   const seat = s.players.length;
@@ -391,8 +401,10 @@ function join(s: GameState, playerId: string, rawName: string): string | null {
 function addBot(s: GameState, playerId: string): string | null {
   if (s.status !== 'lobby') return 'Bots join in the lobby.';
   if (s.hostId !== playerId) return 'Only the host can add bots.';
-  const n = s.players.filter((p) => p.bot).length;
-  const id = `bot-${n + 1}-${s.players.length}`;
+  // The first number and name that are free: bots can have been removed in between.
+  let n = 0;
+  while (findPlayer(s, `bot-${n + 1}`) || s.players.some((p) => p.name === `${BOT_NAMES[n % BOT_NAMES.length]} (bot)`)) n++;
+  const id = `bot-${n + 1}`;
   const name = `${BOT_NAMES[n % BOT_NAMES.length]} (bot)`;
   const err = join(s, id, name);
   if (err) return err;
@@ -403,18 +415,58 @@ function addBot(s: GameState, playerId: string): string | null {
   return null;
 }
 
-function removeBot(s: GameState, playerId: string, botId: string): string | null {
-  if (s.status !== 'lobby') return 'Bots can only be removed in the lobby.';
-  if (s.hostId !== playerId) return 'Only the host can remove bots.';
-  const bot = findPlayer(s, botId);
-  if (!bot?.bot) return 'That is not a bot.';
-  s.players = s.players.filter((p) => p.id !== botId);
-  // Seats and colours follow join order.
+/** Take someone out of the lobby. Seats and colours follow join order. */
+function vacate(s: GameState, playerId: string): void {
+  s.players = s.players.filter((p) => p.id !== playerId);
   s.players.forEach((p, seat) => {
     p.seat = seat;
     p.color = PLAYER_COLORS[seat] ?? 'red';
   });
-  s.log.push({ round: 0, text: `${bot.name} left.` });
+}
+
+function kick(s: GameState, playerId: string, targetId: string): string | null {
+  if (s.status !== 'lobby') return 'Players can only be removed in the lobby.';
+  if (s.hostId !== playerId) return 'Only the host can remove players.';
+  if (targetId === playerId) return 'You can leave the game instead.';
+  const target = findPlayer(s, targetId);
+  if (!target) return 'That player is not in the game.';
+  vacate(s, targetId);
+  if (target.bot) {
+    s.log.push({ round: 0, text: `${target.name} left.` });
+  } else {
+    // Their browser joins by itself whenever the page is opened, so a kick has to stick.
+    s.kicked = [...(s.kicked ?? []), { id: target.id, name: target.name }];
+    s.log.push({ round: 0, text: `${target.name} was removed by the host.` });
+  }
+  return null;
+}
+
+function unkick(s: GameState, playerId: string, targetId: string): string | null {
+  if (s.status !== 'lobby') return 'The game has already started.';
+  if (s.hostId !== playerId) return 'Only the host can let players back in.';
+  if (!s.kicked?.some((k) => k.id === targetId)) return 'That player was not removed.';
+  s.kicked = s.kicked.filter((k) => k.id !== targetId);
+  return null;
+}
+
+function leave(s: GameState, playerId: string): string | null {
+  if (s.status !== 'lobby') return 'You can only leave in the lobby. Turn on the autopilot to have your seat played for you.';
+  const me = findPlayer(s, playerId);
+  if (!me) return 'You are not in this game.';
+  vacate(s, playerId);
+  s.log.push({ round: 0, text: `${me.name} left.` });
+  if (s.hostId !== playerId) return null;
+  // The next person in line becomes the host.
+  const next = s.players.find((p) => !p.bot);
+  if (next) {
+    s.hostId = next.id;
+    s.log.push({ round: 0, text: `${next.name} is now the host.` });
+  } else {
+    // Nobody left to run the lobby: empty it, so whoever opens the link next hosts a fresh one.
+    s.hostId = null;
+    s.players = [];
+    delete s.kicked;
+  }
   return null;
 }
 

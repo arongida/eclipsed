@@ -134,7 +134,9 @@ export class GameConnection {
     for (let wait = 500; ; wait = Math.min(wait * 2, 10_000)) {
       await pauseOrWake(wait);
       try {
-        this.attach(await joinRoom(this.gameId, this.name));
+        // Without a name the server only lets us watch: whoever left the lobby shouldn't
+        // be put back in because a connection dropped.
+        this.attach(await joinRoom(this.gameId, this.view && !this.view.you ? '' : this.name));
         return;
       } catch {
         // Still unreachable; wait longer and try again.
@@ -157,6 +159,11 @@ export class GameConnection {
       return;
     }
     this.room.send('move', move);
+  }
+
+  /** Take a seat in the lobby after watching it. */
+  takeSeat(): void {
+    this.send({ type: 'join', name: this.name });
   }
 
   /** Told `false` when the connection drops and `true` when it's back. */

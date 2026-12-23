@@ -298,6 +298,8 @@ export interface GameState {
   /** During upkeep: players who still can't pay and have something they could trade or give up. */
   upkeepPending: string[];
   hostId: string | null;
+  /** People the host removed from the lobby. They can't come back in unless the host lets them. */
+  kicked?: { id: string; name: string }[];
   players: Player[];
   round: number;
   activeSeat: number;
@@ -350,6 +352,8 @@ export type PlayerView = Omit<GameState, 'stacks' | 'rngSeed' | 'techBag' | 'rep
   techBagCount: number;
   /** The id of the player this view was made for, or null for a spectator. */
   you: string | null;
+  /** The host removed this viewer from the lobby. */
+  removed?: true;
 };
 
 export interface InfluenceStep {
@@ -364,7 +368,13 @@ export type Move =
   | { type: 'chooseSpecies'; species: LobbySpeciesId }
   | { type: 'setDiplomacy'; on: boolean }
   | { type: 'addBot' }
+  /** The old name for kicking a bot, still sent by pages opened before `kick` existed. */
   | { type: 'removeBot'; playerId: string }
+  /** Host, in the lobby: remove a player or bot. A person can't rejoin until `unkick`. */
+  | { type: 'kick'; playerId: string }
+  | { type: 'unkick'; playerId: string }
+  /** Give up your seat in the lobby. */
+  | { type: 'leave' }
   | { type: 'setAutopilot'; on: boolean }
   | { type: 'setOrders'; orders: CombatOrders }
   | { type: 'proposeDiplomacy'; to: string; cube: Resource }

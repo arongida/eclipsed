@@ -88,3 +88,12 @@ test('battle moves are parsed strictly', () => {
   assert.deepEqual(parseMove({ type: 'setOrders', orders }), { type: 'setOrders', orders });
   assert.equal(parseMove({ type: 'setOrders', orders: { ...orders, fight: 'maybe' } }), null);
 });
+
+test('lobby moves are parsed strictly', () => {
+  assert.deepEqual(parseMove({ type: 'leave', playerId: 'x' }), { type: 'leave' });
+  for (const type of ['kick', 'unkick', 'removeBot'] as const) {
+    assert.deepEqual(parseMove({ type, playerId: 'x', more: 1 }), { type, playerId: 'x' });
+    assert.equal(parseMove({ type, playerId: 5 }), null);
+    assert.equal(parseMove({ type, playerId: 'x'.repeat(64) }), null);
+  }
+});

@@ -194,3 +194,40 @@ test('bots play their turns on the server, and autopilot finishes the game', asy
     await stopServer(server);
   }
 });
+
+test('a removed player stays out when their page reconnects, until the host lets them back in', async () => {
+  const server = await startServer(await mkdtemp(join(tmpdir(), 'eclipsed-')));
+  const rooms: Room[] = [];
+  try {
+    const { id } = (await (await fetch(`${url}/api/games`, { method: 'POST' })).json()) as { id: string };
+    const a = await joinGame(id, A, 'Áron');
+    await until(() => latest(a.views, (v) => v.players.length === 1), 'Áron in lobby');
+    const b = await joinGame(id, B, 'Bence');
+    rooms.push(a.room, b.room);
+    const bId = (await until(() => latest(b.views, (v) => v.you !== null), 'Bence in lobby')).you!;
+
+    a.room.send('move', { type: 'kick', playerId: bId });
+    await until(() => latest(b.views, (v) => v.you === null && v.removed === true), 'Bence to be told');
+
+    // Opening the page again joins by itself, and must not work now.
+    const again = await joinGame(id, B, 'Bence');
+    rooms.push(again.room);
+    await until(() => again.errors.find((e) => /removed you/.test(e)), 'the refusal');
+    assert.equal((await until(() => latest(again.views), 'a view')).players.length, 1);
+
+    a.room.send('move', { type: 'unkick', playerId: bId });
+    await until(() => (latest(again.views)?.removed ? undefined : true), 'the ban to lift');
+    again.room.send('move', { type: 'join', name: 'Bence' });
+    await until(() => latest(a.views, (v) => v.players.length === 2), 'Bence back in');
+
+    // The host leaves, and Bence takes over. Reconnecting without a name only watches.
+    a.room.send('move', { type: 'leave' });
+    await until(() => latest(again.views, (v) => v.hostId === bId && v.players.length === 1), 'Bence hosting');
+    const watching = await joinGame(id, A, '');
+    rooms.push(watching.room);
+    assert.equal((await until(() => latest(watching.views), 'a view')).you, null);
+  } finally {
+    for (const r of rooms) await r.leave().catch(() => undefined);
+    await stopServer(server);
+  }
+});

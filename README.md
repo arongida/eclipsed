@@ -4,6 +4,10 @@ An online 4X inspired by the board game *Eclipse*, made for playing with friends
 
 So far: players join from a link and play 8 rounds of exploring, expanding, researching and fighting, with Eclipse's economy; the game survives everyone leaving and the server restarting; and players get told when it's their turn (Discord, email, browser push).
 
+## The lobby
+
+Whoever opens a new game first is its host. The host can **Remove** any player or bot next to their name. Someone who was removed can't rejoin by opening the link again, until the host presses **Let … back in**. Anyone can **Leave game** before it starts and join again with the same link. When the host leaves, the next person in line becomes the host. Once the game has started seats are fixed; the autopilot can play yours.
+
 ## Bots and autopilot
 
 To test (or play with fewer friends), the host can **Add a bot** in the lobby, up to 4 seats. Bots get a species nobody has taken and play their own turns on the server, with a short pause between moves so you can follow them (`BOT_DELAY_MS`, default 700). During a game, any player can switch on **Autopilot** under the tools to let the computer play their seat, and switch it off to take over again.

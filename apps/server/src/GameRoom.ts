@@ -39,7 +39,7 @@ export class GameRoom extends Room {
   messages = {
     move: (client: Client, payload: unknown) => {
       const move = parseMove(payload);
-      if (!move || move.type === 'join') {
+      if (!move) {
         client.send('error', { message: 'Invalid move.' });
         return;
       }
@@ -173,7 +173,9 @@ export class GameRoom extends Room {
   private sendView(client: Client) {
     const playerId = playerOf(client);
     const seated = this.game.players.some((p) => p.id === playerId);
-    client.send('view', viewFor(this.game, seated ? playerId : null));
+    const view = viewFor(this.game, seated ? playerId : null);
+    if (this.game.kicked?.some((k) => k.id === playerId)) view.removed = true;
+    client.send('view', view);
   }
 }
 
@@ -282,8 +284,12 @@ export function parseMove(payload: unknown): Move | null {
     }
     case 'addBot':
       return { type: 'addBot' };
+    case 'leave':
+      return { type: 'leave' };
     case 'removeBot':
-      return typeof m.playerId === 'string' && m.playerId.length < 64 ? { type: 'removeBot', playerId: m.playerId } : null;
+    case 'kick':
+    case 'unkick':
+      return typeof m.playerId === 'string' && m.playerId.length < 64 ? { type: m.type, playerId: m.playerId } : null;
     case 'setOrders': {
       const o = (m.orders ?? {}) as Record<string, unknown>;
       const target = ['smart', 'weakest', 'biggest'].find((x) => x === o.target) as 'smart' | 'weakest' | 'biggest' | undefined;
