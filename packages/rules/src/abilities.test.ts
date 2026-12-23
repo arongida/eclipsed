@@ -252,3 +252,31 @@ test('Phase Cloak does not slip past the Center Defense', () => {
   for (let i = 0; i < 4; i++) ship(s, 'a', 'interceptor', { q: 0, r: 0 });
   assert.equal(unpinnedCount(s, { q: 0, r: 0 }, 'a'), 0);
 });
+
+test('science paid falls with every tech already on the track, action after action', () => {
+  let s = game('terran');
+  player(s, 'a').techs = [];
+  player(s, 'a').storage.science = 100;
+  const paid: number[] = [];
+  for (const tech of ['automation', 'advanced-labs', 'monolith-tech', 'wormhole-generator']) {
+    s.techMarket.push(tech);
+    const before = player(s, 'a').storage.science;
+    s = must(s, 'a', { type: 'research', tech });
+    paid.push(before - player(s, 'a').storage.science);
+    if (!player(s, 'b').passed) s = must(s, 'b', { type: 'pass', reactions: false });
+  }
+  // Full prices 8, 10, 12 and 14, less 0, 1, 2 and 3.
+  assert.deepEqual(paid, [8, 9, 10, 11]);
+});
+
+test('two techs in one action: the first already makes the second cheaper, but only on its own track', () => {
+  for (const [also, total] of [['monolith-tech', 10 + 11], ['stellar', 10 + 12]] as const) {
+    const s = game('hydrel');
+    player(s, 'a').techs = [];
+    player(s, 'a').storage.science = total;
+    s.techMarket.push('advanced-labs', also);
+    assert.equal(player(must(s, 'a', { type: 'research', tech: 'advanced-labs', also }), 'a').storage.science, 0);
+    player(s, 'a').storage.science = total - 1;
+    assert.match(refused(s, 'a', { type: 'research', tech: 'advanced-labs', also }), /science/);
+  }
+});
