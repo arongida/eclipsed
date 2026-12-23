@@ -1,5 +1,5 @@
 import { Room, type Client } from '@colyseus/core';
-import { SHIP_TYPES, activePlayer, applyMove, isComputer, isSpecies, nextComputerMove, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
+import { SHIP_TYPES, TECH_CATEGORIES, activePlayer, applyMove, isComputer, isSpecies, nextComputerMove, viewFor, type ShipType, type GameState, type InfluenceStep, type Move } from '@eclipsed/rules';
 import { isValidToken, publicIdFromToken } from './identity.js';
 import { services } from './services.js';
 import { VersionConflictError } from './store.js';
@@ -206,6 +206,8 @@ export function parseMove(payload: unknown): Move | null {
   switch (m.type) {
     case 'start':
     case 'discardSector':
+    case 'swapSector':
+    case 'endExplore':
       return { type: m.type };
     case 'pass':
       return { type: 'pass', reactions: m.reactions !== false };
@@ -243,8 +245,23 @@ export function parseMove(payload: unknown): Move | null {
     }
     case 'research': {
       if (typeof m.tech !== 'string' || m.tech.length >= 40) return null;
-      if (m.also === undefined) return { type: 'research', tech: m.tech };
-      return typeof m.also === 'string' && m.also.length < 40 ? { type: 'research', tech: m.tech, also: m.also } : null;
+      if (m.also !== undefined && (typeof m.also !== 'string' || m.also.length >= 40)) return null;
+      const move: Move = m.also === undefined ? { type: 'research', tech: m.tech } : { type: 'research', tech: m.tech, also: m.also };
+      if (m.tracks === undefined) return move;
+      if (!m.tracks || typeof m.tracks !== 'object') return null;
+      // Only the techs being bought can have a track.
+      const tracks: Record<string, (typeof TECH_CATEGORIES)[number]> = {};
+      for (const id of [m.tech, m.also as string | undefined]) {
+        if (!id || !Object.hasOwn(m.tracks, id)) continue;
+        const track = TECH_CATEGORIES.find((t) => t === (m.tracks as Record<string, unknown>)[id]);
+        if (!track) return null;
+        tracks[id] = track;
+      }
+      return { ...move, tracks };
+    }
+    case 'claimRelic': {
+      const resource = resourceOf(m.resource);
+      return resource ? { type: 'claimRelic', resource } : null;
     }
     case 'setDiplomacy':
       return typeof m.on === 'boolean' ? { type: 'setDiplomacy', on: m.on } : null;

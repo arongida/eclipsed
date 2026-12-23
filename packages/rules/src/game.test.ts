@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { INFLUENCE_DISCS, POPULATION_PER_TRACK, STARTING_STORAGE, TRADE_RATE, UPKEEP, incomePreview, production, upkeep, upkeepBalance } from './economy.js';
+import { INFLUENCE_DISCS, POPULATION_PER_TRACK, PRODUCTION, UPKEEP, incomePreview, production, upkeep, upkeepBalance } from './economy.js';
 import { applyMove, canAct, createGame, isShortOnUpkeep, scores, upgradeState, viewFor } from './game.js';
 import { hexEquals } from './hex.js';
 import { explorableZones, influenceTargets, sectorAt, validRotations, wormholeConnected } from './map.js';
 import { RING_TILE_IDS, TILES, rotatedWormholes } from './tiles.js';
+import { TECHS } from './tech.js';
+import { SPECIES } from './species.js';
 import { ROUNDS, type GameState, type Move, type Sector } from './types.js';
+
+const { storage: STARTING_STORAGE, tradeRate: TRADE_RATE } = SPECIES.terran;
 
 function must(state: GameState, playerId: string, move: Move): GameState {
   const r = applyMove(state, playerId, move);
@@ -44,7 +48,7 @@ test('every tile has a wormhole and sensible planets', () => {
     assert.ok(t.wormholes.some(Boolean), `${t.id} has no wormholes`);
     assert.equal(t.wormholes.length, 6);
   }
-  assert.equal(RING_TILE_IDS[1].length + RING_TILE_IDS[2].length + RING_TILE_IDS[3].length, 37);
+  assert.equal(RING_TILE_IDS[1].length + RING_TILE_IDS[2].length + RING_TILE_IDS[3].length, 10 + 12 + 18);
 });
 
 test('rotation turns wormholes clockwise', () => {
@@ -57,7 +61,7 @@ test('rotation turns wormholes clockwise', () => {
 test('setup: homes on ring II, settled, with one disc out', () => {
   const s = twoPlayerGame();
   const a = player(s, 'a');
-  assert.equal(s.sectors.length, 3);
+  assert.equal(s.sectors.length, 1 + 2 + 4, 'the center, two homes, and Guardians in the empty starting zones');
   assert.equal(home(s, 'a').planets.filter((p) => p.cube).length, 3);
   assert.equal(a.discsOnTrack, INFLUENCE_DISCS - 1);
   assert.deepEqual(a.populationOnTrack, {
@@ -66,7 +70,9 @@ test('setup: homes on ring II, settled, with one disc out', () => {
     materials: POPULATION_PER_TRACK - 1,
   });
   assert.deepEqual(a.storage, STARTING_STORAGE);
-  assert.deepEqual(s.ships.map((x) => x.owner), ['gcds'], 'the Galactic Center starts defended');
+  assert.deepEqual(s.ships.map((x) => x.owner).sort(), ['a', 'b', 'gcds', 'guardian', 'guardian', 'guardian', 'guardian']);
+  assert.equal(production(a, 'money'), 3);
+  assert.equal(upkeep(a), 0);
 });
 
 // ---- Explore ------------------------------------------------------------------
@@ -202,7 +208,7 @@ test('colonizing moves a cube, spends a colony ship and raises production', () =
   assert.ok(production(after, cube) > prodBefore);
 });
 
-test('trade is 3:1', () => {
+test('Terrans trade 2:1', () => {
   let s = twoPlayerGame();
   s = must(s, 'b', { type: 'trade', from: 'materials', to: 'money', amount: 1 });
   const b = player(s, 'b');
@@ -291,7 +297,7 @@ test('several short players resolve at the same time, in any order', () => {
   s = must(s, 'a', { type: 'pass', reactions: false });
   for (const p of s.players) {
     p.storage = { money: 0, science: 3, materials: 3 };
-    p.discsOnTrack = 2; // pretend lots of discs are out, so upkeep is high
+    p.discsOnTrack = 7; // pretend lots of discs are out, so upkeep is high
   }
   s = must(s, 'b', { type: 'pass', reactions: false });
   assert.equal(s.phase, 'upkeep');
@@ -320,8 +326,10 @@ test('nobody short: the round ends straight away', () => {
   assert.equal(s.round, 2);
 });
 
-test('a player with nothing left to trade or give up does not block the round', () => {
-  let s = twoPlayerGame();
+test('a player who cannot pay at all is out of the game, and the others go on', () => {
+  let s = createGame('g1', 42);
+  for (const id of ['a', 'b', 'c']) s = must(s, id, { type: 'join', name: id });
+  s = must(s, 'a', { type: 'start' });
   s = must(s, 'a', { type: 'pass', reactions: false });
   const b = player(s, 'b');
   b.storage = { money: 0, science: 0, materials: 0 };
@@ -329,8 +337,40 @@ test('a player with nothing left to trade or give up does not block the round', 
   for (const x of s.sectors) if (x.owner === 'b') x.owner = null;
   assert.equal(isShortOnUpkeep(s, b), false);
   s = must(s, 'b', { type: 'pass', reactions: false });
+  s = must(s, 'c', { type: 'pass', reactions: false });
   assert.equal(s.round, 2);
-  assert.equal(player(s, 'b').storage.money, 0);
+  assert.equal(player(s, 'b').eliminated, true);
+  assert.equal(s.ships.filter((x) => x.owner === 'b').length, 0);
+  s = must(s, 'a', { type: 'pass', reactions: false });
+  assert.equal(s.activeSeat, 2, 'their turn is skipped');
+  s = must(s, 'c', { type: 'pass', reactions: false });
+  assert.equal(s.round, 3);
+  // With only one player left there is nothing more to play for.
+  s.sectors = s.sectors.filter((x) => x.owner !== 'c');
+  s.ships = s.ships.filter((x) => x.owner !== 'c');
+  s = must(s, 'a', { type: 'pass', reactions: false });
+  s = must(s, 'c', { type: 'pass', reactions: false });
+  assert.equal(s.status, 'finished');
+  assert.deepEqual(s.winnerIds, ['a']);
+});
+
+test('setup follows the player count: Guardians, outer sectors and the market', () => {
+  for (const [n, guardians, outer, techs] of [[2, 4, 5, 12], [3, 3, 8, 14], [4, 2, 14, 16]] as const) {
+    let s = createGame('g', 5);
+    for (const id of ['a', 'b', 'c', 'd'].slice(0, n)) s = must(s, id, { type: 'join', name: id });
+    s = must(s, 'a', { type: 'start' });
+    assert.equal(s.ships.filter((x) => x.owner === 'guardian').length, guardians);
+    assert.equal(s.stacks[3].length, outer);
+    assert.equal(s.techMarket.filter((id) => TECHS[id]!.category !== 'rare').length, techs);
+    assert.equal(s.discoveryTiles['0,0'] !== undefined, true);
+  }
+});
+
+test('income and upkeep tracks', () => {
+  assert.deepEqual([...PRODUCTION], [2, 3, 4, 6, 8, 10, 12, 15, 18, 21, 24, 28]);
+  const a = player(twoPlayerGame(), 'a');
+  // Discs out: home, then one more each time.
+  assert.deepEqual(Array.from({ length: 13 }, (_, i) => upkeep({ ...a, discsOnTrack: 12 - i })), [0, 0, 1, 2, 3, 5, 7, 10, 13, 17, 21, 25, 30]);
 });
 
 test('games saved before the upkeep phase still load', () => {

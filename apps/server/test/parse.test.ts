@@ -58,3 +58,14 @@ test('combat orders are parsed strictly', () => {
   assert.equal(parseMove({ type: 'setOrders', orders: { target: 'weakest', retreat: 'sometimes', claim: false } }), null);
   assert.equal(parseMove({ type: 'setOrders' }), null);
 });
+
+test('exploring twice, second sectors, relics and rare tracks are parsed strictly', () => {
+  assert.deepEqual(parseMove({ type: 'swapSector', x: 1 }), { type: 'swapSector' });
+  assert.deepEqual(parseMove({ type: 'endExplore' }), { type: 'endExplore' });
+  assert.deepEqual(parseMove({ type: 'claimRelic', resource: 'science' }), { type: 'claimRelic', resource: 'science' });
+  assert.equal(parseMove({ type: 'claimRelic', resource: 'gold' }), null);
+  assert.deepEqual(parseMove({ type: 'research', tech: 'flex-hull', tracks: { 'flex-hull': 'nano', other: 'grid' } }), { type: 'research', tech: 'flex-hull', tracks: { 'flex-hull': 'nano' } });
+  assert.equal(parseMove({ type: 'research', tech: 'flex-hull', tracks: { 'flex-hull': 'rare' } }), null);
+  assert.equal(parseMove({ type: 'research', tech: 'flex-hull', tracks: 5 }), null);
+  assert.deepEqual(parseMove({ type: 'build', builds: [{ ship: 'starbase', q: 1, r: 1 }] }), { type: 'build', builds: [{ ship: 'starbase', q: 1, r: 1 }] });
+});

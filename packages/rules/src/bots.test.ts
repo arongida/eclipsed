@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { botMove, nextComputerMove } from './bot.js';
 import { POPULATION_PER_TRACK, totalDiscs } from './economy.js';
 import { applyMove, createGame, scores } from './game.js';
-import { SPECIES_IDS, type SpeciesId } from './species.js';
+import { SPECIES_IDS, type LobbySpeciesId } from './species.js';
 import { RESOURCES, type GameState, type Move } from './types.js';
 
 function must(s: GameState, id: string, mv: Move): GameState {
@@ -21,7 +21,7 @@ function checkInvariants(s: GameState) {
     for (const r of RESOURCES) {
       const onPlanets = s.sectors.reduce((a, x) => a + (x.owner === p.id ? x.planets.filter((pl) => pl.cube === r).length : 0), 0);
       const sent = s.players.reduce((a, q) => a + q.ambassadors.filter((x) => x.from === p.id && x.cube === r).length, 0);
-      assert.equal(p.populationOnTrack[r] + onPlanets + sent, POPULATION_PER_TRACK, `${p.id} ${r} cubes`);
+      assert.equal(p.populationOnTrack[r] + onPlanets + sent + (p.graveyard?.[r] ?? 0), POPULATION_PER_TRACK, `${p.id} ${r} cubes`);
     }
     const onSectors = s.sectors.filter((x) => x.owner === p.id).length;
     assert.equal(p.discsOnTrack + p.discsOnActions + onSectors, totalDiscs(p), `${p.id} discs`);
@@ -39,7 +39,7 @@ export function runBots(s: GameState, limit = 8000, check = false): { state: Gam
   return { state: s, moves };
 }
 
-export function botGame(species: SpeciesId[], seed: number): GameState {
+export function botGame(species: LobbySpeciesId[], seed: number): GameState {
   let s = createGame('bots', seed);
   s = must(s, 'host', { type: 'join', name: 'Host' });
   s = must(s, 'host', { type: 'chooseSpecies', species: species[0]! });

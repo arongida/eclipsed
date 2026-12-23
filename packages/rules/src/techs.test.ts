@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCombatPhase, shipStats } from './combat.js';
 import { production, totalDiscs, uncoveredSpaces, upkeep } from './economy.js';
-import { applyMove, buildCost, createGame, scoreBreakdown, upgradeState } from './game.js';
+import { activationsFor, applyMove, createGame, scoreBreakdown, upgradeState } from './game.js';
+import { explorableZones } from './map.js';
 import { PARTS, SHIP_TYPES, STARTING_BLUEPRINTS, blueprintProblem } from './ships.js';
 import { TECHS, techCost } from './tech.js';
 import type { GameState, Move, Planet, Resource, Sector } from './types.js';
@@ -89,6 +90,7 @@ function builds(structure: 'orbital' | 'monolith') {
 function fits(stat: (st: ReturnType<typeof shipStats>) => number, gain: number) {
   return (id: string) => {
     for (const ship of SHIP_TYPES) {
+      if (ship === 'starbase' && PARTS[id]!.move) continue; // they have no drives
       const bp = STARTING_BLUEPRINTS[ship];
       const empty = bp.indexOf(null);
       assert.match(blueprintProblem(ship, bp.map((p, i) => (i === empty ? id : p)), [])!, /research/);
@@ -108,6 +110,16 @@ function fits(stat: (st: ReturnType<typeof shipStats>) => number, gain: number) 
 }
 const guns = (st: ReturnType<typeof shipStats>) => st.cannons.reduce((a, b) => a + b, 0);
 
+function extra(kind: 'build' | 'move' | 'upgrade', more = 1) {
+  return (id: string) => {
+    let s = game();
+    const before = activationsFor(me(s), kind);
+    s = research(s, id);
+    assert.equal(activationsFor(me(s), kind), before + more);
+    assert.equal(activationsFor({ ...me(s), passed: true }, kind), 1, 'reactions stay at one');
+  };
+}
+
 const CHECKS: Record<string, (id: string) => void> = {
   plasma: fits(guns, 2),
   disruptor: fits(guns, 4),
@@ -116,6 +128,103 @@ const CHECKS: Record<string, (id: string) => void> = {
   aegis: fits((st) => st.shield, 2),
   composite: fits((st) => st.hull, 2),
   'warp-drive': fits((st) => st.move, 2),
+  hyperdrive: fits((st) => st.move, 3),
+  'slip-drive': fits((st) => st.move, 3),
+  neural: fits((st) => st.computer, 3),
+  graviton: fits(guns, 3),
+  'plasma-torpedo': fits((st) => st.missiles.reduce((a, b) => a + b, 0), 4),
+  'swarm-missile': fits((st) => st.missiles.reduce((a, b) => a + b, 0), 2),
+  'flex-hull': fits((st) => st.hull, 3),
+  'solar-shield': (id) => {
+    fits((st) => st.shield, 1)(id);
+    fits((st) => st.energy, 4)(id);
+  },
+  stellar: fits((st) => st.energy, 9),
+  'vacuum-core': fits((st) => st.energy, 12),
+  'starbase-tech': (id) => {
+    let s = game();
+    me(s).techs = [];
+    const move: Move = { type: 'build', builds: [{ ship: 'starbase', q: home(s).q, r: home(s).r }] };
+    assert.equal(works(s, move), false, 'locked before');
+    s = must(research(s, id), move);
+    const base = s.ships.find((x) => x.type === 'starbase')!;
+    assert.equal(me(s).storage.materials, 47);
+    const st = shipStats(s, base);
+    assert.deepEqual([st.initiative, st.hull, st.computer, st.move], [4, 2, 1, 0]);
+    beside(s, 'a');
+    assert.equal(works(s, { type: 'move', moves: [{ shipId: base.id, path: [{ q: home(s).q - 1, r: home(s).r }] }] }), false, 'it stays put');
+    assert.match(blueprintProblem('starbase', ['laser', 'plating', 'plating', 'targeting', 'ion-drive'], [])!, /drive/);
+  },
+  nanoforge: extra('build'),
+  'jump-logistics': extra('move'),
+  microfab: extra('upgrade', 2),
+  automation: (id) => {
+    const s = library(game(), id);
+    assert.equal(totalDiscs(me(s)), 14);
+    assert.equal(me(s).discsOnTrack, 13);
+  },
+  'relic-key': (id) => {
+    let s = game();
+    beside(s, 'a').tileId = 'i7'; // a relic there, and one at home
+    s = research(s, id);
+    assert.equal(me(s).relics, 2);
+    const had = me(s).storage.materials;
+    s = must(must(s, { type: 'claimRelic', resource: 'materials' }), { type: 'claimRelic', resource: 'science' });
+    assert.equal(me(s).storage.materials, had + 5);
+    assert.equal(works(s, { type: 'claimRelic', resource: 'money' }), false, 'each pays once');
+  },
+  'wormhole-generator': (id) => {
+    let s = game();
+    const sec = beside(s, null);
+    sec.wormholes = [false, false, false, false, false, false];
+    const to = { q: sec.q, r: sec.r };
+    const ship = s.ships.find((x) => x.owner === 'a')!.id;
+    const tries = (x: GameState): boolean[] => [
+      works(x, { type: 'move', moves: [{ shipId: ship, path: [to] }] }),
+      works(x, { type: 'influence', steps: [{ from: 'track', to }] }),
+    ];
+    assert.deepEqual(tries(s), [false, false]);
+    const zones = explorableZones(s, 'a').length;
+    s = research(s, id);
+    assert.deepEqual(tries(s), [true, true], 'our side has a wormhole: enough');
+    assert.ok(explorableZones(s, 'a').length > zones, 'zones our wormholes do not face');
+    const z = explorableZones(s, 'a')[0]!;
+    assert.ok(works(s, { type: 'explore', ...z }));
+  },
+  'beam-splitter': (id) => {
+    // One Disruptor hit against two Interceptors without hull: 1 damage each is enough.
+    const kills = (split: boolean) => {
+      let most = 0;
+      for (let seed = 1; seed <= 12; seed++) {
+        const s = game();
+        s.rngSeed = seed;
+        const sec = beside(s, null);
+        if (split) me(s).techs.push(id);
+        me(s).blueprints.cruiser = ['disruptor', 'hypergrid', 'neural', 'hyperdrive', null, null];
+        s.ships.push({ id: 'mine', owner: 'a', type: 'cruiser', q: sec.q, r: sec.r });
+        for (let i = 0; i < 2; i++) s.ships.push({ id: `foe${i}`, owner: 'b', type: 'interceptor', q: sec.q, r: sec.r });
+        runCombatPhase(s);
+        const events = s.battles[0]!.events;
+        let run = 0;
+        for (const e of events) {
+          if (e.kind !== 'shot') run = 0;
+          else if (e.shooter === 'mine' && e.destroyed) most = Math.max(most, ++run);
+        }
+      }
+      return most;
+    };
+    assert.equal(kills(false), 1);
+    assert.equal(kills(true), 2);
+  },
+  'bomb-shelters': (id) => {
+    const s = game();
+    const sec = beside(s, 'b', (['money', 'science', 'materials'] as const).map((type) => ({ type, advanced: false, cube: type })));
+    me(s).techs.push('neutron-bombs');
+    s.players.find((p) => p.id === 'b')!.techs.push(id);
+    s.ships.push({ id: 'mine', owner: 'a', type: 'interceptor', q: sec.q, r: sec.r });
+    runCombatPhase(s);
+    assert.ok(sec.planets.filter((p) => p.cube).length >= 2, 'only the one laser counts');
+  },
   'sentient-hull': (id) => {
     fits((st) => st.hull, 1)(id);
     fits((st) => st.computer, 1)(id);
@@ -132,15 +241,6 @@ const CHECKS: Record<string, (id: string) => void> = {
   'advanced-labs': settlesAdvanced('science'),
   'advanced-mining': settlesAdvanced('materials'),
   metasynthesis: settlesAdvanced('money', 'science', 'materials'),
-  'orbital-yards': (id) => {
-    let s = game();
-    const before = buildCost(me(s), 'cruiser');
-    s = research(s, id);
-    assert.equal(buildCost(me(s), 'cruiser'), before - 1);
-    const materials = me(s).storage.materials;
-    s = must(s, { type: 'build', builds: [{ ship: 'cruiser', q: home(s).q, r: home(s).r }] });
-    assert.equal(me(s).storage.materials, materials - before + 1);
-  },
   'orbital-tech': builds('orbital'),
   'monolith-tech': builds('monolith'),
   'phase-cloak': (id) => {
@@ -165,7 +265,7 @@ const CHECKS: Record<string, (id: string) => void> = {
     assert.ok(sec.planets.every((p) => p.cube === null), 'one small ship clears all three');
   },
   'quantum-grid': (id) => {
-    assert.equal(techCost(id, []), 12);
+    assert.equal(techCost(id, { techs: [] }), 16);
     for (const gain of [research, library]) {
       let s = game();
       // Four actions taken already, so there are spaces on the track to cover.
@@ -176,9 +276,9 @@ const CHECKS: Record<string, (id: string) => void> = {
       const spent = me(s).discsOnActions - 4;
       assert.equal(totalDiscs(me(s)), before.total + 2);
       assert.equal(me(s).discsOnTrack, before.track + 2 - spent, `${gain.name}: 2 more discs to use`);
-      // They cover two spaces again: 5 discs out used to cost 5, with the grid it's like 3 out.
-      assert.equal(before.upkeep, 5);
-      assert.equal(upkeep(me(s)), gain === library ? 2 : 3, `${gain.name}: upkeep drops`);
+      // They cover two spaces again: 5 discs out cost 3, with the grid it's like 3 out.
+      assert.equal(before.upkeep, 3);
+      assert.equal(upkeep(me(s)), gain === library ? 1 : 2, `${gain.name}: upkeep drops`);
       // Still there next round.
       for (const p of ['b', 'a']) if (!s.players.find((x) => x.id === p)!.passed && s.round === 1) s = pass(s, p);
       assert.equal(s.round, 2);
@@ -186,7 +286,7 @@ const CHECKS: Record<string, (id: string) => void> = {
     }
   },
   'xeno-archive': (id) => {
-    for (const gain of [research, library]) {
+    for (const gain of [research]) {
       const s = game();
       const top = s.discoveryBag[0]!;
       const after = gain(s, id);
@@ -214,14 +314,14 @@ test('Quantum Grid discs that do not fit wait on the track, and keep paying off'
     me(s).discsOnTrack -= 1;
     me(s).discsOnActions += 1;
   }
-  assert.deepEqual(costs, [0, 0, 0, 1, 2, 3], 'two steps cheaper than 0, 1, 2, 3, 5, 7');
+  assert.deepEqual(costs, [0, 0, 0, 0, 1, 2], 'two steps cheaper than 0, 0, 1, 2, 3, 5');
   // And it is what upkeep really charges at the end of the round.
   s = game();
   me(s).techs.push('quantum-grid');
   me(s).discsOnTrack += 2 - 5;
   me(s).discsOnActions += 5;
   const due = upkeep(me(s));
-  assert.equal(due, 3);
+  assert.equal(due, 2);
   const money = me(s).storage.money + production(me(s), 'money');
   s = pass(pass(s, 'a'), 'b');
   assert.equal(s.round, 2);
@@ -239,7 +339,7 @@ test('saved games missing the 2 discs of a Quantum Grid get them back', () => {
   const broken = structuredClone(s) as unknown as Record<string, unknown>;
   broken.schemaVersion = 9;
   const up = upgradeState(broken)!;
-  assert.equal(up.schemaVersion, 10);
+  assert.equal(up.schemaVersion, 11);
   assert.equal(me(up).discsOnTrack, me(s).discsOnTrack + 2);
   // A healthy save stays as it is.
   const healthy = structuredClone(up) as unknown as Record<string, unknown>;

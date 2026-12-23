@@ -37,10 +37,10 @@ function give(s: GameState, id: string, tileId: string, at: { q: number; r: numb
 }
 
 test('every guarded tile and some others hold a discovery; the bag is secret', () => {
-  for (const t of Object.values(TILES)) if (t.guards.length > 0 && t.id !== 'home') assert.ok(t.discovery, t.id);
+  for (const t of Object.values(TILES)) if (t.guards.length > 0) assert.ok(t.discovery, t.id);
   assert.ok(Object.values(TILES).filter((t) => t.discovery && t.guards.length === 0).length >= 6);
   const s = game();
-  assert.equal(s.discoveryBag.length, allDiscoveryTiles().length - 1, 'one waits under the Galactic Center');
+  assert.equal(s.discoveryBag.length, allDiscoveryTiles().length - 5, 'the Galactic Center and four Guardians sit on one');
   assert.ok(sectorAt(s, { q: 0, r: 0 })!.discovery);
   const v = viewFor(s, 'a') as unknown as Record<string, unknown>;
   assert.equal(v.discoveryBag, undefined);
@@ -70,30 +70,30 @@ test('a guarded discovery waits under the guards, then goes to whoever beats the
   const h = home(s, 'a');
   const sec = addSector(s, h.q - 1, h.r, 'a');
   sec.discovery = true;
-  s.discoveryTiles[`${sec.q},${sec.r}`] = 'cache-money';
+  s.discoveryTiles[`${sec.q},${sec.r}`] = 'cache-credits';
   s.ships.push({ id: 'x1', owner: 'ancient', type: null, q: sec.q, r: sec.r });
   awardGuardedDiscoveries(s);
   assert.equal(player(s, 'a').discoveries.length, 0, 'still guarded');
   s.ships = s.ships.filter((x) => x.id !== 'x1');
   awardGuardedDiscoveries(s);
-  assert.equal(player(s, 'a').discoveries[0]!.id, 'cache-money');
+  assert.equal(player(s, 'a').discoveries[0]!.id, 'cache-credits');
   assert.equal(s.discoveryTiles[`${sec.q},${sec.r}`], undefined);
 });
 
 test('a found tile is used for its reward or kept for 2 VP, any time', () => {
   let s = game();
   const h = home(s, 'a');
-  const i = give(s, 'a', 'cache-money', h);
+  const i = give(s, 'a', 'cache-credits', h);
   const j = give(s, 'a', 'cache-science', h);
   const money = player(s, 'a').storage.money;
   // Not Áron's turn? Still fine.
   s = must(s, 'a', { type: 'resolveDiscovery', index: i, keep: false });
-  assert.equal(player(s, 'a').storage.money, money + 7);
+  assert.equal(player(s, 'a').storage.money, money + 8);
   s = must(s, 'a', { type: 'resolveDiscovery', index: j, keep: true });
   assert.equal(scoreBreakdown(s)['a']!.discoveries, 2);
   assert.match(refused(s, 'a', { type: 'resolveDiscovery', index: j, keep: false }), /No such discovery/);
   // Used tiles are shown to everyone.
-  assert.equal(viewFor(s, 'b').players.find((p) => p.id === 'a')!.discoveries[0]!.id, 'cache-money');
+  assert.equal(viewFor(s, 'b').players.find((p) => p.id === 'a')!.discoveries[0]!.id, 'cache-credits');
 });
 
 test('Ancient Library gives the cheapest tech on the market for free', () => {
@@ -102,7 +102,7 @@ test('Ancient Library gives the cheapest tech on the market for free', () => {
   const science = player(s, 'a').storage.science;
   const market = s.techMarket.length;
   s = must(s, 'a', { type: 'resolveDiscovery', index: i, keep: false });
-  assert.equal(player(s, 'a').techs.length, 1);
+  assert.equal(player(s, 'a').techs.length, 2);
   assert.equal(player(s, 'a').storage.science, science);
   assert.equal(s.techMarket.length, market - 1);
 });
@@ -119,18 +119,18 @@ test('Derelict Cruiser appears where found, or at home', () => {
 test('ancient parts fit one design per copy, without research', () => {
   let s = game();
   assert.match(
-    refused(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 3, part: 'axion' }] }),
+    refused(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 3, part: 'foresight' }] }),
     /discovery/,
   );
-  const i = give(s, 'a', 'axion', home(s, 'a'));
+  const i = give(s, 'a', 'foresight', home(s, 'a'));
   s = must(s, 'a', { type: 'resolveDiscovery', index: i, keep: false });
-  assert.deepEqual(player(s, 'a').ancientParts, ['axion']);
+  assert.deepEqual(player(s, 'a').ancientParts, ['foresight']);
   assert.match(
-    refused(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 3, part: 'axion' }, { ship: 'cruiser', slot: 5, part: 'axion' }] }),
+    refused(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 3, part: 'foresight' }, { ship: 'cruiser', slot: 5, part: 'foresight' }] }),
     /one design/,
   );
-  s = must(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 3, part: 'axion' }] });
-  assert.equal(player(s, 'a').blueprints.interceptor[3], 'axion');
+  s = must(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 3, part: 'foresight' }] });
+  assert.equal(player(s, 'a').blueprints.interceptor[3], 'foresight');
 });
 
 test('structures: found or built, Orbitals add a money/science square, Monoliths score', () => {
@@ -161,8 +161,8 @@ test('structures: found or built, Orbitals add a money/science square, Monoliths
   assert.ok(production(player(s, 'a'), 'science') > before);
 });
 
-test('the discovery list is our own and every reward is known', () => {
-  for (const d of Object.values(DISCOVERIES)) assert.ok(d.text && d.name && d.copies > 0, d.id);
+test('every discovery is described', () => {
+  for (const d of Object.values(DISCOVERIES)) assert.ok(d.text && d.name && (d.copies > 0 || d.classic), d.id);
 });
 
 test('games from step 5 load with discoveries set up', () => {
@@ -173,7 +173,7 @@ test('games from step 5 load with discoveries set up', () => {
   for (const p of s.players as Record<string, unknown>[]) { delete p.discoveries; delete p.ancientParts; }
   for (const x of s.sectors as Record<string, unknown>[]) { delete x.discovery; delete x.structures; }
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 10);
-  assert.equal(up.discoveryBag.length, allDiscoveryTiles().length);
+  assert.equal(up.schemaVersion, 11);
+  assert.equal(up.discoveryBag.length, allDiscoveryTiles(1).length);
   assert.ok(up.sectors.every((x) => x.structures.length === 0 && !x.discovery));
 });

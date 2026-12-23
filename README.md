@@ -10,40 +10,52 @@ To test (or play with fewer friends), the host can **Add a bot** in the lobby, u
 
 The bot (`packages/rules/src/bot.ts`) gives every action it could take a rough worth in victory points and does the best one. It settles and researches early, refits and builds a fleet, then goes after guards and rivals. It judges a battle by playing it out a couple of dozen times with its own dice (never the game's real ones), gathers ships next to a target before a big attack, walks into sectors left undefended, defends its own (also with reactions), and lets hopeless fleets retreat. It keeps at most one diplomatic partner, turns down weaker neighbours, and never attacks a partner. In the last round it fights for reputation, since ships are worth nothing afterwards. It never spends itself into an upkeep it can't pay if it can help it. Bots only move while someone has the game open; otherwise they carry on when it is next opened. The tests use the same bot to play whole 4-player games after every change.
 
+## How close is it to Eclipse?
+
+New games follow the numbers of **Eclipse: Second Dawn for the Galaxy**: income and upkeep tracks, species starting positions, tech prices and copies, ship parts, sectors, discoveries, Ancients, Guardians and the Galactic Center. Names, descriptions, art and code are our own. What is different on purpose:
+
+- Battles run by themselves on standing orders, so nobody waits: you don't assign each hit or choose a retreat turn by turn.
+- Upkeep and colony ships don't need turns; everyone settles theirs at the same time.
+- Up to 4 players. Diplomacy can also be switched on with 3.
+- The optional modules (warp portals, rift cannons) are left out.
+
+Games started before this (`edition: 1` in the save) keep the numbers they started with; `classic-species.ts`, `classic-tech.ts` and the first tile set exist only for them, and `classic.test.ts` replays a recorded one.
+
 ## Species
 
-In the lobby everyone picks a species (each once per game, except the Terran Union). They start differently and bend a few rules:
+In the lobby everyone picks a species (each once per game, except the Terran Union):
 
 | Species | Strengths | Weakness |
 | --- | --- | --- |
-| Terran Union | The standard rules | None |
-| Vael Concord | Trade 2:1, start with 14 money | Only 11 influence discs |
-| Hydrel Archive | Research takes up to 2 techs per action; 8 science and Advanced Labs at the start | Start with 1 material |
-| Sylvan Bloom | 4 colony ships; settle advanced planets without the tech | Trade 4:1 |
-| Draco Remnant | Ancients are allies: they never fight you, pin you or keep you out, so you can take their sectors and discoveries | Only 3 reputation slots |
-| Mechanon Forge | Upgrade places 3 parts, Build makes 3 things, ships cost 1 material less | Start with no money |
-| Kharr Dominion | Start with a Cruiser and Deflector; 1 extra reputation draw after every battle | Start with no science |
+| Terran Union | Trade 2:1, move 3 ships per action (others 2), Starbases | No special powers |
+| Vael Concord | 26 money, 3 techs, 2 reputation tiles, more energy in every ship | Only 11 influence discs |
+| Hydrel Archive | Research 2 techs per action; Advanced Labs and an advanced planet settled | Little material |
+| Sylvan Bloom | Explore 2 sectors per action, 4 colony ships, +1 VP per sector | Slower, smaller ships; population falls without a roll |
+| Draco Remnant | Pick from 2 sectors when exploring; Ancients are friends; +1 VP per Ancient left | Can't take what Ancients guard |
+| Mechanon Forge | Upgrade 3 parts, Build 3 things, everything cheaper | |
+| Kharr Dominion | Starts with a Cruiser, Neutron Bombs and Deflectors; quicker ships; 5 reputation spaces | Trade 4:1 |
 
 All their numbers live in `packages/rules/src/species.ts`.
 
 ## How a round plays
 
 - **Actions, one per turn.** Each action takes an influence disc off your track, and every disc off the track raises your upkeep. When you can't (or don't want to) act any more, pass. The first to pass starts the next round.
-  - **Explore:** pick an empty zone that a wormhole of one of your sectors points to, and draw a sector from that ring's stack (I inner, II middle, III outer). Turn it so a wormhole meets a wormhole of yours, then place it (and take control with another disc) or discard it.
+  - **Explore:** pick an empty zone that a wormhole of one of your sectors points to, and draw a sector from that ring's stack (I inner, II middle, III outer). Turn it so a wormhole meets a wormhole of yours, then place it (and take control with another disc) or discard it. Only some of the outer sectors are in play (5, 8 or 14 for 2, 3 or 4 players), so the galaxy runs out.
   - **Influence:** up to 2 times, put a disc on an uncontrolled sector connected to yours by a wormhole, or take a disc back from one of your sectors. Also readies up to 2 colony ships.
-  - **Research:** buy one tech from the shared market with science. Each tech you own in a category (military, grid, nano) makes the next one there cheaper. The market refills each round from a hidden bag.
-  - **Upgrade:** change your interceptor, cruiser and dreadnought designs, placing up to 2 new parts (removing is free). Every design needs a drive and enough energy.
+  - **Research:** buy one tech from the shared market with science. Each tech you own in a category (military, grid, nano) makes the next one there cheaper; a track holds 7. The market refills each round from a hidden bag.
+  - **Upgrade:** change your interceptor, cruiser and dreadnought designs, placing up to 2 new parts (removing is free). Every design needs enough energy, and a drive unless it's a Starbase.
   - **Build:** up to 2 ships or structures in sectors you control, paid in materials. Orbitals (with the Orbitals tech) add a population square for money or science; Monoliths (with the Monoliths tech) are worth 3 VP at the end. One of each per sector.
-  - **Move:** up to 3 times, move one ship as far as its drive allows through wormholes. Each hostile ship pins one of yours, and entering a sector with hostile ships ends the move.
+  - **Move:** up to 2 times (3 for Terrans), move one ship as far as its drive allows through wormholes. Each hostile ship pins one of yours, and entering a sector with hostile ships ends the move.
 - **Passing:** the first to pass gets +2 money and starts the next round. After passing you still get turns as they come round, for **reactions**: Upgrade, Build or Move with one activation (it still uses a disc), or skip. "Pass, no reactions" skips them for the round. The action phase ends the moment the last player passes.
-- **Any time in the action phase, not just on your turn:** use colony ships to move population cubes onto planets in your sectors (more cubes off a track = more production), and trade any resource 3:1.
-- **Combat, once everyone has passed:** every sector with ships of different sides fights, automatically, on the server. Ships fire in initiative order (the defender wins ties); a die hits on 6, never on 1, otherwise when roll + computer − the target's shields reaches 6. So that nobody waits on anyone, each player sets standing **battle orders** (under the tools, any time): who their ships shoot (smart: finish off what a hit can destroy, else the most valuable; weakest first; or biggest first), when they retreat (never, when clearly outgunned, or after the first loss: survivors pull back after the round to a neighbouring sector they control with no enemies, and fight on if there is none), and whether ships left alone in an empty sector take control of it. Ships alone in an enemy sector then bomb its population. Everyone who fought draws reputation tiles (more for kills), keeping the best one, hidden from others. Every battle can be replayed shot by shot from the panel.
-- **Upkeep, after combat:** upkeep is paid from money production plus storage. Anyone who can't pay chooses how to cover it: trade science or materials 3:1 into money, and/or give up sectors of their choice (click them on the map). All short players do this at the same time, and the round waits until nobody is short; players who can pay don't have to do anything. Short players are pinged on Discord, email or push. Then science and materials come in, discs on actions come back and colony ships are readied.
-- **Guardians:** Ancients and Guardians start on some explored sectors, and a Center Defense ship guards the Galactic Center. You can't take those sectors until you beat them.
+- **Any time in the action phase, not just on your turn:** use colony ships to move population cubes onto planets in your sectors (more cubes off a track = more production), and trade any resource at your species' rate (usually 3:1).
+- **Combat, once everyone has passed:** every sector with ships of different sides fights, automatically, on the server. Missiles go first, once. Then ships fire in initiative order (the defender wins ties); a die hits on 6, never on 1, otherwise when roll + computer − the target's shields reaches 6. So that nobody waits on anyone, each player sets standing **battle orders** (under the tools, any time): who their ships shoot (smart: finish off what a hit can destroy, else the most valuable; weakest first; or biggest first), when they retreat (never, when clearly outgunned, or after the first loss: survivors pull back after the round to a neighbouring sector they control with no enemies, and fight on if there is none), and whether ships left alone in an empty sector take control of it. If neither side can hurt the other, the attacker has to leave. Ships alone in an enemy sector then bomb its population: every point of damage destroys a cube, which returns to its owner's track at the end of the round. Everyone who fought draws reputation tiles (more for kills), keeping the best one, hidden from others. Every battle can be replayed shot by shot from the panel.
+- **Upkeep, after combat:** upkeep is paid from money production plus storage. Anyone who can't pay chooses how to cover it: trade science or materials into money, and/or give up sectors of their choice (click them on the map). All short players do this at the same time, and the round waits until nobody is short; players who can pay don't have to do anything. Short players are pinged on Discord, email or push. Someone who can't pay even then is out of the game, as is anyone left without ships and sectors. Then science and materials come in, discs on actions come back and colony ships are readied.
+- **Guardians:** Ancients live in some explored sectors, Guardians hold the starting zones nobody uses, and a Center Defense ship guards the Galactic Center. You can't take those sectors until you beat them.
 - **Discoveries:** some sectors hide a face-down discovery tile (marked with a gold hex). Exploring an unguarded one hands it to the explorer at once; under guards (always the case for guarded sectors and the Galactic Center) it goes, after combat, to whoever holds the sector once the guards are gone. Each tile is either **used** for its reward (a resource cache, a free tech from the market, a derelict Cruiser, a one-off ancient ship part, an Orbital or a Monolith) or **kept** face down for 2 VP. You decide any time; tiles never decided on count as kept. What a kept tile was stays secret.
-- **Rare techs:** one copy each in the tech bag, at a fixed price and on no track: Phase Cloak (it takes 2 enemy ships to pin each of yours), Neutron Bombs (lone armed ships wipe out a sector's population), Quantum Grid (2 more influence discs, which cover the influence track again: lower upkeep and more actions), Metasynthesis (settle every kind of advanced planet), Sentient Hull (a ship part: +1 hull, +1 to hit) and Xeno Archive (draw a discovery at once).
+- **Rare techs:** one copy each, on top of the usual market. You choose which of your tracks one goes on, and get that track's discount.
+- **Relics:** a gem beside a sector's VP. The Relic Key tech pays 5 resources of your choice for every one you hold.
 - **Diplomacy (3+ players):** on by default with 4 players, as in the board game; the host can turn it on for 3 or off in the lobby. On your turn, for free, offer relations to a player whose controlled sector touches yours through a wormhole, if neither of you has ships in the other's space and both have a free reputation slot. They accept or decline whenever they like (they get pinged). Accepting swaps ambassadors: each side sends a population cube off its own track (so both produce more), and each ambassador is worth 1 VP but takes a reputation slot. Moving ships into a partner's sector or onto their ships breaks relations: the cubes go home and the aggressor takes the Traitor tile (−2 VP, no new relations).
-- **Scoring:** after round 8: the VP of the sectors you control, your reputation tiles, 4+ techs in one category, kept discoveries, Monoliths in your sectors and ambassadors received, minus 2 for the traitor. A tie goes to whoever has the most resources left.
+- **Scoring:** after round 8: the VP of the sectors you control, your reputation tiles, 4+ techs in one category, kept discoveries, Monoliths in your sectors, ambassadors received and your species' bonus, minus 2 for the traitor. A tie goes to whoever has the most resources left.
 
 ## Art
 
@@ -57,7 +69,7 @@ Sound effects are synthesised in the browser with the Web Audio API (`apps/clien
 
 Changes animate so you can follow them: cubes fly between your population tracks and planets, influence discs between your track and sectors, ships glide along their moves, resource changes float up by your storage, and a banner marks your turn, a new round or an upkeep you have to settle. The research market is colour-coded by branch (military red, grid green, nano blue) with your track and discounts; the shipyard shows each design's stats and energy and lets you click a slot, then a part.
 
-The tile set, techs, ship parts and all numbers are this project's own, tuned to keep Eclipse's feel; they live in `packages/rules/src/tiles.ts`, `economy.ts`, `tech.ts` and `ships.ts`.
+The tile set, techs, ship parts and all numbers live in `packages/rules/src/tiles.ts`, `economy.ts`, `tech.ts` and `ships.ts`.
 
 ## How it fits together
 

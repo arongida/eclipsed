@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { production } from './economy.js';
 import { applyMove, canAct, createGame, diplomacyProblem, scoreBreakdown, upgradeState } from './game.js';
-import { RARE_TECHS } from './tech.js';
+import { CLASSIC_RARE_TECHS } from './tech.js';
 import type { GameState, Move, Sector } from './types.js';
 
 function must(state: GameState, playerId: string, move: Move): GameState {
@@ -56,7 +56,10 @@ test('relations need connected sectors, no ships in each other\'s space and free
   assert.match(diplomacyProblem(s, a, b)!, /space/);
   s.ships.pop();
   a.reputation = [1, 1, 1, 1];
-  assert.match(diplomacyProblem(s, a, b)!, /slot/);
+  assert.equal(diplomacyProblem(s, a, b), null, 'Terrans have a space just for an ambassador');
+  a.species = 'vael';
+  assert.match(diplomacyProblem(s, a, b)!, /slot/, 'others need a free reputation space');
+  a.species = 'terran';
   a.reputation = [];
   s.traitor = 'b';
   assert.match(diplomacyProblem(s, a, b)!, /Traitor/);
@@ -124,9 +127,9 @@ test('games from step 7 load with diplomacy off and rare techs in the bag', () =
   s.schemaVersion = 7;
   for (const k of ['diplomacy', 'proposals', 'traitor']) delete s[k];
   for (const p of s.players as Record<string, unknown>[]) delete p.ambassadors;
-  (s as unknown as GameState).techBag = (s as unknown as GameState).techBag.filter((x) => !RARE_TECHS.includes(x));
+  (s as unknown as GameState).techBag = (s as unknown as GameState).techBag.filter((x) => !CLASSIC_RARE_TECHS.includes(x));
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 10);
+  assert.equal(up.schemaVersion, 11);
   assert.equal(up.diplomacy, false);
-  assert.ok(RARE_TECHS.every((id) => up.techBag.includes(id)));
+  assert.ok(CLASSIC_RARE_TECHS.every((id) => up.techBag.includes(id)));
 });

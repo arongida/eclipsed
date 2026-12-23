@@ -12,13 +12,13 @@
  * (and to autopilot a player) and by the tests to play whole games.
  */
 import { production, upkeep } from './economy.js';
-import { activePlayer, activationsFor, applyMove, buildCost, canAct, canReact, diplomacyProblem, tradeRate } from './game.js';
-import { explorableZones, findPath, friendly, hostileShipsAt, influenceTargets, reachableSectors, sectorAt, shipsAt, unpinnedCount, validRotations } from './map.js';
-import { PARTS, SHIP_CLASSES, SHIP_TYPES, blueprintProblem, blueprintStats, isNpc, type ShipStats, type ShipType } from './ships.js';
-import { REPUTATION_SLOTS, forecastBattle, ordersOf, shipStats } from './combat.js';
+import { activePlayer, activationsFor, applyMove, buildCost, canAct, canExploreMore, canReact, diplomacyProblem, exploreTargets, tradeRate } from './game.js';
+import { findPath, friendly, hostileShipsAt, influenceTargets, reachableSectors, sectorAt, shipsAt, unpinnedCount, validRotations } from './map.js';
+import { PARTS, SHIP_CLASSES, SHIP_TYPES, SHIP_TECH, blueprintProblem, blueprintStats, hullOf, isNpc, type ShipStats, type ShipType } from './ships.js';
+import { reputationRoom, forecastBattle, ordersOf, shipStats } from './combat.js';
 import { speciesOf } from './species.js';
-import { STRUCTURES, type StructureKind } from './discovery.js';
-import { techCost, techVp, TECHS } from './tech.js';
+import { STRUCTURES, structureCost, type StructureKind } from './discovery.js';
+import { bestTrack, techCost, techVp, techsOnTrack, trackChoices } from './tech.js';
 import { rotatedWormholes, tile } from './tiles.js';
 import { HEX_DIRECTIONS } from './hex.js';
 import { RESOURCES, type GameState, type Move, type Player, type Resource, type Sector, type Ship } from './types.js';
@@ -39,6 +39,11 @@ export function botMove(s: GameState, playerId: string): Move | null {
     const m = ok({ type: 'resolveDiscovery', index, keep: false }) ?? ok({ type: 'resolveDiscovery', index, keep: true });
     if (m) return m;
   }
+  if (me.relics) {
+    const need = [...RESOURCES].sort((a, b) => me.storage[a] - me.storage[b])[0]!;
+    const m = ok({ type: 'claimRelic', resource: need });
+    if (m) return m;
+  }
   for (const offer of s.proposals.filter((o) => o.to === playerId)) {
     const cube = richestTrack(me);
     const from = s.players.find((p) => p.id === offer.from);
@@ -54,6 +59,10 @@ export function botMove(s: GameState, playerId: string): Move | null {
   if (settle) return settle;
 
   if (s.pending?.playerId === playerId) return placeMove(s, me, ok);
+  if (canExploreMore(s, playerId)) {
+    const more = exploreOption(s, me);
+    return (more && more.worth > 0 && ok(more.move)) || ok({ type: 'endExplore' });
+  }
   if (canReact(s, playerId)) {
     // After passing: only answer an invasion, one activation at a time.
     const answer = affordsAnotherDisc(me) ? defendOption(s, me) : null;
@@ -189,15 +198,22 @@ function settleMove(s: GameState, me: Player, ok: Check): Move | null {
   return null;
 }
 
-function sectorValue(sec: Pick<Sector, 'vp' | 'planets'>): number {
+function sectorValue(sec: { vp: number; planets: readonly { advanced: boolean }[] }): number {
   return sec.vp * 2 + sec.planets.length * 3 + sec.planets.filter((p) => !p.advanced).length;
 }
 
 /** Which way to lay an explored tile: the most wormholes touching our sectors. */
 function placeMove(s: GameState, me: Player, ok: Check): Move | null {
   const pending = s.pending!;
+  // With two sectors to choose from, look at the better one.
+  const value = (id: string) => {
+    const x = tile(id);
+    const blocked = x.guards.some((g) => !friendly(s, me.id, g));
+    return sectorValue(x) * (blocked ? 0.5 : 1) + (x.discovery && x.guards.length === 0 ? 3 : 0);
+  };
+  if (pending.other && value(pending.other.tileId) > value(pending.tileId)) return ok({ type: 'swapSector' });
   const t = tile(pending.tileId);
-  const guarded = t.guards.some((g) => !(g === 'ancient' && me.species === 'draco'));
+  const guarded = t.guards.some((g) => !friendly(s, me.id, g));
   const take = !guarded && me.discsOnTrack > 1 && affordsAnotherDisc(me);
   // More connections to our own sectors make a compact, defensible home.
   const links = (rotation: number) => {
@@ -226,8 +242,8 @@ function influenceOption(s: GameState, me: Player): Option | null {
 
 /** What owning a sector until the end is worth: its VP, and what its planets still produce. */
 function holdingWorth(s: GameState, me: Player, sec: Sector): number {
-  const usable = sec.planets.filter((p) => !p.advanced || me.techs.includes('metasynthesis') || me.techs.includes(ADVANCED[p.type] ?? '')).length;
-  return sec.vp + usable * 1.6 * timeLeft(s);
+  const usable = sec.planets.filter((p) => !p.advanced || speciesOf(me).advancedWithoutTech || me.techs.includes('metasynthesis') || me.techs.includes(ADVANCED[p.type] ?? '')).length;
+  return sec.vp + speciesOf(me).vpPerSector + usable * 1.6 * timeLeft(s);
 }
 
 const ADVANCED: Record<string, string> = { money: 'advanced-economy', science: 'advanced-labs', materials: 'advanced-mining' };
@@ -237,12 +253,14 @@ function exploreOption(s: GameState, me: Player): Option | null {
   const waiting = influenceTargets(s, me.id).length;
   const worth = 2.6 * timeLeft(s) - 0.35 * waiting - (me.discsOnTrack < 3 ? 0.8 : 0);
   const mine = (z: { q: number; r: number }) => HEX_DIRECTIONS.filter((d) => sectorAt(s, { q: z.q + d.q, r: z.r + d.r })?.owner === me.id).length;
-  const zone = explorableZones(s, me.id).sort((a, b) => mine(b) - mine(a))[0];
+  const zone = exploreTargets(s, me.id).sort((a, b) => mine(b) - mine(a))[0];
   return zone ? { move: { type: 'explore', q: zone.q, r: zone.r }, worth } : null;
 }
 
 /** What a tech is worth over a whole game; most of it fades as the end nears. */
 const TECH_WORTH: Record<string, number> = {
+  neural: 2.4, stellar: 1.8, hyperdrive: 1.4, 'plasma-torpedo': 2.4, 'starbase-tech': 1.2, nanoforge: 1.4, automation: 2.4, 'wormhole-generator': 1.2, 'relic-key': 1.0,
+  'beam-splitter': 0.5, 'bomb-shelters': 0.4, 'flex-hull': 2.2, 'solar-shield': 1.8, 'jump-logistics': 1.4, graviton: 2.4, 'slip-drive': 1.4, 'swarm-missile': 2.0, microfab: 1.2, 'vacuum-core': 1.8,
   plasma: 2.6, disruptor: 2.4, quantum: 2.4, fusion: 2.0, composite: 2.4, 'sentient-hull': 2.2, deflector: 1.8, aegis: 2.0,
   'warp-drive': 1.6, 'orbital-yards': 1.9, 'monolith-tech': 1.8, 'orbital-tech': 1.4, 'neutron-bombs': 2.0, 'phase-cloak': 0.8,
   'quantum-grid': 3.0, 'xeno-archive': 2.4, 'advanced-economy': 1.2, 'advanced-labs': 1.0, 'advanced-mining': 1.2, metasynthesis: 1.6,
@@ -254,22 +272,25 @@ function techWorth(s: GameState, me: Player, id: string): number {
     .filter((x) => x.owner === me.id)
     .flatMap((x) => x.planets)
     .filter((p) => !p.cube && p.advanced && (id === 'metasynthesis' || ADVANCED[p.type] === id)).length;
-  const track = techVp([...me.techs, id]) - techVp(me.techs);
-  const sameTrack = me.techs.filter((t) => TECHS[t]?.category === TECHS[id]?.category).length;
-  return ((TECH_WORTH[id] ?? 1) + opened * 1.3) * timeLeft(s) + track + 0.12 * sameTrack - techCost(id, me.techs) * 0.05;
+  const track = bestTrack(id, me);
+  const gained = techVp({ ...me, techs: [...me.techs, id], rareTracks: { ...me.rareTracks, ...(track ? { [id]: track } : {}) } }) - techVp(me);
+  const sameTrack = track ? techsOnTrack(track, me).length : 0;
+  // A Relic Key pays 5 resources for every relic we hold.
+  const relics = id === 'relic-key' ? s.sectors.filter((x) => x.owner === me.id && tile(x.tileId).relic).length * 0.9 : 0;
+  return ((TECH_WORTH[id] ?? 1) + opened * 1.3 + relics) * timeLeft(s) + gained + 0.12 * sameTrack - techCost(id, me) * 0.05;
 }
 
 function researchOption(s: GameState, me: Player): Option | null {
-  const market = [...new Set(s.techMarket)].filter((id) => !me.techs.includes(id));
+  const market = [...new Set(s.techMarket)].filter((id) => !me.techs.includes(id) && (s.edition === 1 || trackChoices(id, me).length > 0));
   const ranked = market
-    .filter((id) => techCost(id, me.techs) <= me.storage.science)
+    .filter((id) => techCost(id, me) <= me.storage.science)
     .map((id) => ({ id, worth: techWorth(s, me, id) }))
     .sort((a, b) => b.worth - a.worth);
   const best = ranked[0];
   if (!best) return null;
   const second =
     activationsFor(me, 'research') > 1
-      ? ranked.find((x) => x.id !== best.id && x.worth > 0 && techCost(best.id, me.techs) + techCost(x.id, [...me.techs, best.id]) <= me.storage.science)
+      ? ranked.find((x) => x.id !== best.id && x.worth > 0 && techCost(best.id, me) + techCost(x.id, me) <= me.storage.science)
       : undefined;
   return { move: second ? { type: 'research', tech: best.id, also: second.id } : { type: 'research', tech: best.id }, worth: best.worth + (second?.worth ?? 0) };
 }
@@ -278,27 +299,37 @@ function researchOption(s: GameState, me: Player): Option | null {
 function designStrength(st: ShipStats): number {
   const hit = Math.min(5, Math.max(1, 1 + st.computer - 0.5)) / 6;
   // A little damage counts even without cannons, so hulls and engines still compare.
-  const damage = 0.1 + st.cannons.reduce((a, d) => a + Math.min(d, 3), 0) * hit;
-  const survive = (st.hull + 1) / (Math.max(1, 2.5 - st.shield) / 6);
-  return Math.sqrt(damage * survive) * (1 + 0.05 * st.initiative) * (st.move > 0 ? 1 + 0.04 * Math.min(3, st.move) : 0.3);
+  // Missiles fire once, but before anyone can shoot back.
+  const punch = (dice: number[]) => dice.reduce((a, d) => a + Math.min(d, 3), 0) * hit;
+  const damage = 0.1 + punch(st.cannons) + punch(st.missiles) * 0.7;
+  const survive = (st.hull + 1 + st.repair) / (Math.max(1, 2.5 - st.shield) / 6);
+  return Math.sqrt(damage * survive) * (1 + 0.05 * st.initiative) * (1 + 0.04 * Math.min(3, st.move));
 }
 
 /** Refit the ships we fly or could build: the best few part swaps, one at a time or in pairs when power runs short. */
 function upgradeOption(s: GameState, me: Player): Option | null {
   const limit = activationsFor(me, 'upgrade');
-  const parts = Object.values(PARTS).filter((p) => (p.ancient ? me.ancientParts.includes(p.id) : !p.tech || me.techs.includes(p.tech)));
+  const parts = Object.values(PARTS).filter((p) => !p.external && (p.ancient ? me.ancientParts.includes(p.id) : !p.tech || me.techs.includes(p.tech)));
   const designs = structuredClone(me.blueprints);
-  const start = Object.fromEntries(SHIP_TYPES.map((t) => [t, designStrength(blueprintStats(t, designs[t]))])) as Record<ShipType, number>;
+  const start = Object.fromEntries(SHIP_TYPES.map((t) => [t, designStrength(blueprintStats(t, designs[t], me))])) as Record<ShipType, number>;
   // Material value of the ships a design improves; one more for the ships still to come.
-  const weight = (t: ShipType) => s.ships.filter((x) => x.owner === me.id && x.type === t).length * SHIP_CLASSES[t].cost + SHIP_CLASSES[t].cost * timeLeft(s);
-  const strength = (t: ShipType, bp: (string | null)[]) => (blueprintProblem(t, bp, me.techs, me.ancientParts) ? -1 : designStrength(blueprintStats(t, bp)));
+  const weight = (t: ShipType) => SHIP_TECH[t] && !me.techs.includes(SHIP_TECH[t]!) ? 0 : s.ships.filter((x) => x.owner === me.id && x.type === t).length * SHIP_CLASSES[t].cost + SHIP_CLASSES[t].cost * timeLeft(s);
+  const strength = (t: ShipType, bp: (string | null)[]) => (blueprintProblem(t, bp, me.techs, me.ancientParts, me) ? -1 : designStrength(blueprintStats(t, bp, me)));
   const changes: { ship: ShipType; slot: number; part: string | null }[] = [];
   let worth = 0;
+  // A part that sits outside the slots goes on the design we fly most.
+  for (const id of me.ancientParts.filter((x) => PARTS[x]?.external && !SHIP_TYPES.some((t) => designs[t].includes(x)))) {
+    const ship = [...SHIP_TYPES].sort((a, b) => weight(b) - weight(a))[0]!;
+    if (changes.length >= limit || designs[ship].length > hullOf(ship, me).slots) break;
+    changes.push({ ship, slot: designs[ship].length, part: id });
+    designs[ship].push(id);
+    worth += 2;
+  }
   while (changes.length < limit) {
     let best: { gain: number; ship: ShipType; swaps: { slot: number; part: string }[] } | null = null;
     for (const ship of SHIP_TYPES) {
       const bp = designs[ship];
-      const now = designStrength(blueprintStats(ship, bp));
+      const now = designStrength(blueprintStats(ship, bp, me));
       const w = weight(ship) / Math.max(0.1, start[ship]);
       const consider = (swaps: { slot: number; part: string }[]) => {
         const next = [...bp];
@@ -306,7 +337,7 @@ function upgradeOption(s: GameState, me: Player): Option | null {
         const gain = ((strength(ship, next) - now) * w) / swaps.length;
         if (gain > 0.01 && (!best || gain > best.gain)) best = { gain, ship, swaps };
       };
-      const free = bp.map((_, slot) => slot).filter((slot) => !changes.some((c) => c.ship === ship && c.slot === slot));
+      const free = bp.map((_, slot) => slot).filter((slot) => slot < hullOf(ship, me).slots && !changes.some((c) => c.ship === ship && c.slot === slot));
       const cores = parts.filter((p) => p.energy > 0 && !p.ancient);
       for (const slot of free) {
         for (const part of parts) {
@@ -344,6 +375,11 @@ function shipyard(s: GameState, me: Player): Sector | null {
   return mine.map((x) => ({ x, n: score(x) })).sort((a, b) => b.n - a.n)[0]?.x ?? null;
 }
 
+function canBuild(me: Player, t: ShipType): boolean {
+  const tech = SHIP_TECH[t];
+  return !tech || me.techs.includes(tech);
+}
+
 function buildOption(s: GameState, me: Player): Option | null {
   const limit = activationsFor(me, 'build');
   let money = me.storage.materials;
@@ -354,11 +390,12 @@ function buildOption(s: GameState, me: Player): Option | null {
     const st = STRUCTURES[kind];
     if (!me.techs.includes(st.tech)) continue;
     for (const x of own) {
-      if (builds.length >= limit || money < st.cost || x.structures.includes(kind)) continue;
+      const cost = structureCost(me, kind);
+      if (builds.length >= limit || money < cost || x.structures.includes(kind)) continue;
       const w = kind === 'monolith' ? 3 : 2 * timeLeft(s) - 0.4;
       if (w <= ACT_THRESHOLD) continue;
       builds.push({ ship: kind, q: x.q, r: x.r });
-      money -= st.cost;
+      money -= cost;
       worth += w;
     }
   }
@@ -366,8 +403,9 @@ function buildOption(s: GameState, me: Player): Option | null {
   const count = Object.fromEntries(SHIP_TYPES.map((t) => [t, s.ships.filter((x) => x.owner === me.id && x.type === t).length])) as Record<ShipType, number>;
   while (yard && builds.length < limit) {
     // The most fighting strength for one activation; a big ship if we can pay for it.
-    const pick = SHIP_TYPES.filter((t) => count[t] < SHIP_CLASSES[t].limit && buildCost(me, t) <= money)
-      .map((t) => ({ t, n: designStrength(blueprintStats(t, me.blueprints[t])) }))
+    // Starbases stay put, so they are only for sectors somebody could attack.
+    const pick = SHIP_TYPES.filter((t) => canBuild(me, t) && (t !== 'starbase' || threatenedSectors(s, me).has(key(yard))) && count[t] < SHIP_CLASSES[t].limit && buildCost(me, t) <= money)
+      .map((t) => ({ t, n: designStrength(blueprintStats(t, me.blueprints[t], me)) }))
       .sort((a, b) => b.n - a.n)[0];
     if (!pick) break;
     builds.push({ ship: pick.t, q: yard.q, r: yard.r });
@@ -418,7 +456,7 @@ function threatenedSectors(s: GameState, me: Player): Set<string> {
     if (isNpc(ship.owner) || ship.owner === me.id || partners(s, me, ship.owner)) continue;
     const st = shipStats(s, ship);
     if (!st.cannons.length) continue;
-    for (const x of [sectorAt(s, ship), ...reachableSectors(s, ship, ship.owner, st.move)]) if (x?.owner === me.id) out.add(key(x));
+    for (const x of [sectorAt(s, ship), ...reachableSectors(s, ship, ship.owner, st.move, st.jump)]) if (x?.owner === me.id) out.add(key(x));
   }
   return out;
 }
@@ -429,8 +467,7 @@ function reputationWorth(me: Player, draws: number): number {
   const best = [0, 2.1, 2.8, 3.2, 3.4, 3.5];
   const lo = Math.min(5, Math.floor(draws));
   const expected = best[lo]! + (best[Math.min(5, lo + 1)]! - best[lo]!) * (Math.min(5, draws) - lo);
-  const slots = speciesOf(me).reputationSlots ?? REPUTATION_SLOTS;
-  const full = me.reputation.length >= slots - me.ambassadors.length;
+  const full = me.reputation.length >= reputationRoom(me);
   return full ? Math.max(0, expected - (me.reputation.length ? Math.min(...me.reputation) : expected)) : expected;
 }
 
@@ -452,16 +489,16 @@ function battleWorth(s: GameState, me: Player, sec: Sector, ships: Ship[], discs
   let empty = 1;
   if (sec.owner) {
     const cubes = sec.planets.filter((p) => p.cube).length;
-    const shots = mine.map((x) => shipStats(s, x)).flatMap((st) => st.cannons.map(() => Math.min(5, 1 + st.computer) / 6));
+    const shots = mine.map((x) => shipStats(s, x)).flatMap((st) => st.cannons.map((d) => (Math.min(5, 1 + st.computer) / 6) * (s.edition === 1 ? 1 : d)));
     if (shots.length === 0) return { worth, win };
     const hits = shots.reduce((a, b) => a + b, 0);
-    empty = cubes === 0 || me.techs.includes('neutron-bombs') ? 1 : Math.min(1, hits / cubes) ** 1.5;
+    empty = cubes === 0 || me.techs.includes('neutron-bombs') || speciesOf(s.players.find((p) => p.id === sec.owner)).fragile ? 1 : Math.min(1, hits / cubes) ** 1.5;
     // Whatever happens, dead population and a lost sector hurt the rival.
     worth += win * (Math.min(cubes, hits) * 0.35 * timeLeft(s) + empty * sec.vp * 0.4);
     // Not done yet? The siege goes on next round.
     if (s.round < LAST_ROUND) empty += (1 - empty) * 0.5;
   }
-  const discovery = sec.discovery ? 1.8 : 0;
+  const discovery = sec.discovery && !ships.some((x) => x.owner === 'ancient' && friendly(s, me.id, x.owner)) ? 1.8 : 0;
   worth += win * empty * ((discsLeft > 0 ? holdingWorth(s, me, sec) : 0) + discovery);
   return { worth, win };
 }
@@ -513,7 +550,7 @@ function attackOptions(s: GameState, me: Player): Option[] {
   for (const target of targets) {
     const there = shipsAt(s, target);
     const discsLeft = me.discsOnTrack - 1;
-    const hopeful = ships.map((ship) => ({ ship, path: findPath(s, ship, target, me.id, 8) })).filter((x): x is { ship: Ship; path: { q: number; r: number }[] } => !!x.path);
+    const hopeful = ships.map((ship) => ({ ship, path: findPath(s, ship, target, me.id, 8, shipStats(s, ship).jump) })).filter((x): x is { ship: Ship; path: { q: number; r: number }[] } => !!x.path);
     const now = hopeful.filter((x) => x.path.length <= shipStats(s, x.ship).move);
     const waves = Math.min(discsLeft + 1, 2);
     const already = there.some((x) => x.owner === me.id) ? battleWorth(s, me, target, there, me.discsOnTrack).worth : 0;
@@ -562,7 +599,7 @@ function defendOption(s: GameState, me: Player): Option | null {
     let money = me.storage.materials;
     const built: Ship[] = [];
     const n = activationsFor(me, 'build');
-    for (const t of [...SHIP_TYPES].sort((a, b) => SHIP_CLASSES[b].cost - SHIP_CLASSES[a].cost)) {
+    for (const t of SHIP_TYPES.filter((x) => canBuild(me, x)).sort((a, b) => designStrength(blueprintStats(b, me.blueprints[b], me)) - designStrength(blueprintStats(a, me.blueprints[a], me)))) {
       let have = s.ships.filter((x) => x.owner === me.id && x.type === t).length;
       while (built.length < n && have < SHIP_CLASSES[t].limit && buildCost(me, t) <= money) {
         money -= buildCost(me, t);
@@ -579,7 +616,7 @@ function defendOption(s: GameState, me: Player): Option | null {
     // Or the nearest fleet.
     const movers = freeShips(s, me)
       .filter((x) => x.q !== sec.q || x.r !== sec.r)
-      .map((ship) => ({ ship, path: findPath(s, ship, sec, me.id, shipStats(s, ship).move) }))
+      .map((ship) => ({ ship, path: findPath(s, ship, sec, me.id, shipStats(s, ship).move, shipStats(s, ship).jump) }))
       .filter((x): x is { ship: Ship; path: { q: number; r: number }[] } => !!x.path)
       .slice(0, activationsFor(me, 'move'));
     if (movers.length) consider({ type: 'move', moves: movers.map((x) => ({ shipId: x.ship.id, path: x.path })) }, movers.map((x) => ({ ...x.ship, q: sec.q, r: sec.r })));

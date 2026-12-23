@@ -3,7 +3,23 @@ import { rotatedWormholes } from './tiles.js';
 import { speciesOf } from './species.js';
 import { MAP_RADIUS, type GameState, type Player, type Ring, type Sector, type Ship } from './types.js';
 
-type Board = Pick<GameState, 'sectors'> & { ships?: Ship[]; players?: (Pick<Player, 'id' | 'species'> & Partial<Pick<Player, 'techs'>>)[] };
+/** Reaching across an edge: a wormhole on both sides, or on either one with the Gate Engine. */
+export function gateLinked(board: Board, a: Sector, b: Sector, playerId: string): boolean {
+  if (wormholeConnected(a, b)) return true;
+  const d = directionTo(a, b);
+  return d >= 0 && hasGates(board, playerId) && (!!a.wormholes[d] || !!b.wormholes[(d + 3) % 6]);
+}
+
+function hasGates(board: Board, playerId: string): boolean {
+  return !!board.players?.find((p) => p.id === playerId)?.techs?.includes('wormhole-generator');
+}
+
+/** Sectors one jump away for this player's ships and discs. */
+export function neighborsFor(board: Board, s: Sector, playerId: string): Sector[] {
+  return HEX_DIRECTIONS.map((d) => sectorAt(board, { q: s.q + d.q, r: s.r + d.r })).filter((n): n is Sector => !!n && gateLinked(board, s, n, playerId));
+}
+
+type Board = Pick<GameState, 'sectors'> & { edition?: 1 | 2; ships?: Ship[]; players?: (Pick<Player, 'id' | 'species'> & Partial<Pick<Player, 'techs'>>)[] };
 
 /** Two sides that won't fight: the same owner, or Ancients and a species allied with them. */
 export function friendly(board: { players?: Pick<Player, 'id' | 'species'>[] }, a: string, b: string): boolean {
@@ -63,6 +79,8 @@ export function hostileShipsAt(board: Board, h: Hex, playerId: string): Ship[] {
  */
 export function unpinnedCount(board: Board, h: Hex, playerId: string): number {
   const mine = shipsAt(board, h).filter((s) => s.owner === playerId).length;
+  // Nothing slips away from the Center Defense.
+  if (board.edition !== 1 && hostileShipsAt(board, h, playerId).some((x) => x.owner === 'gcds')) return 0;
   // Each enemy ship pins one of yours; with Phase Cloak it takes two of them.
   const cloaked = board.players?.find((p) => p.id === playerId)?.techs?.includes('phase-cloak');
   const pinned = Math.floor(hostileShipsAt(board, h, playerId).length / (cloaked ? 2 : 1));
@@ -86,9 +104,10 @@ export function presenceSectors(board: Board, playerId: string): Sector[] {
 export function explorableZones(board: Board, playerId: string): Hex[] {
   const seen = new Set<string>();
   const out: Hex[] = [];
+  const gates = hasGates(board, playerId);
   for (const s of presenceSectors(board, playerId)) {
     HEX_DIRECTIONS.forEach((dir, d) => {
-      if (!s.wormholes[d]) return;
+      if (!s.wormholes[d] && !gates) return;
       const n = { q: s.q + dir.q, r: s.r + dir.r };
       const key = `${n.q},${n.r}`;
       if (seen.has(key) || hexDistance(n, ORIGIN) > MAP_RADIUS || sectorAt(board, n)) return;
@@ -102,11 +121,12 @@ export function explorableZones(board: Board, playerId: string): Hex[] {
 /** Rotations of `tileId` at `zone` that connect a wormhole to a sector where `playerId` has presence. */
 export function validRotations(board: Board, playerId: string, zone: Hex, tileId: string): number[] {
   const out: number[] = [];
+  const gates = hasGates(board, playerId);
   for (let rotation = 0; rotation < 6; rotation++) {
     const w = rotatedWormholes(tileId, rotation);
     const ok = HEX_DIRECTIONS.some((dir, d) => {
       const n = sectorAt(board, { q: zone.q + dir.q, r: zone.r + dir.r });
-      return !!n && hasPresence(board, n, playerId) && w[d] && n.wormholes[(d + 3) % 6];
+      return !!n && hasPresence(board, n, playerId) && (gates ? w[d] || n.wormholes[(d + 3) % 6] : w[d] && n.wormholes[(d + 3) % 6]);
     });
     if (ok) out.push(rotation);
   }
@@ -122,29 +142,39 @@ export function influenceTargets(board: Board, playerId: string): Sector[] {
   return board.sectors.filter((s) => {
     if (s.owner !== null || hostileShipsAt(board, s, playerId).length > 0) return false;
     if (shipsAt(board, s).some((x) => x.owner === playerId)) return true;
-    return presence.some((m) => wormholeConnected(m, s));
+    return presence.some((m) => gateLinked(board, m, s, playerId));
   });
 }
 
 /**
- * Where one ship could end a move of up to `steps` jumps through wormholes. Entering a
- * sector with hostile ships ends the move there; nothing can pass through it.
+ * Every way one ship could go: the shortest path to each sector within `steps` jumps.
+ * Entering a sector with hostile ships ends the move there; nothing can pass through it.
+ * With `jump` (a Blink Drive), one of the steps may cross an edge without a wormhole.
  */
-export function reachableSectors(board: Board, from: Hex, playerId: string, steps: number): Sector[] {
+function paths(board: Board, from: Hex, playerId: string, steps: number, jump: boolean): Map<string, Hex[]> {
+  const out = new Map<string, Hex[]>();
   const start = sectorAt(board, from);
-  if (!start || steps <= 0) return [];
-  const best = new Map<string, number>([[`${start.q},${start.r}`, 0]]);
-  const out: Sector[] = [];
-  let frontier: Sector[] = [start];
-  for (let d = 1; d <= steps; d++) {
-    const next: Sector[] = [];
-    for (const s of frontier) {
-      for (const n of connectedNeighbors(board, s)) {
-        const key = `${n.q},${n.r}`;
-        if (best.has(key)) continue;
-        best.set(key, d);
-        out.push(n);
-        if (hostileShipsAt(board, n, playerId).length === 0) next.push(n);
+  if (!start) return out;
+  const key = (h: Hex) => `${h.q},${h.r}`;
+  const seen = new Set([`${key(start)},0`]);
+  let frontier: { at: Sector; path: Hex[]; jumped: boolean }[] = [{ at: start, path: [], jumped: !jump }];
+  for (let d = 1; d <= steps && frontier.length; d++) {
+    const next: typeof frontier = [];
+    for (const f of frontier) {
+      const visit = (n: Sector, jumped: boolean) => {
+        const k = `${key(n)},${jumped && jump ? 1 : 0}`;
+        if (seen.has(k) || (n.q === start.q && n.r === start.r)) return;
+        seen.add(k);
+        const path = [...f.path, { q: n.q, r: n.r }];
+        if (!out.has(key(n))) out.set(key(n), path);
+        if (hostileShipsAt(board, n, playerId).length === 0) next.push({ at: n, path, jumped });
+      };
+      for (const n of neighborsFor(board, f.at, playerId)) visit(n, f.jumped);
+      if (jump && !f.jumped) {
+        for (const dir of HEX_DIRECTIONS) {
+          const n = sectorAt(board, { q: f.at.q + dir.q, r: f.at.r + dir.r });
+          if (n) visit(n, true);
+        }
       }
     }
     frontier = next;
@@ -152,35 +182,12 @@ export function reachableSectors(board: Board, from: Hex, playerId: string, step
   return out;
 }
 
-/** Shortest wormhole path for one ship from `from` to `to`, following the same stopping rules, or null. */
-export function findPath(board: Board, from: Hex, to: Hex, playerId: string, steps: number): Hex[] | null {
-  const start = sectorAt(board, from);
-  if (!start) return null;
-  const prev = new Map<string, string>();
-  const key = (h: Hex) => `${h.q},${h.r}`;
-  const seen = new Set([key(start)]);
-  let frontier: Sector[] = [start];
-  for (let d = 1; d <= steps && frontier.length; d++) {
-    const next: Sector[] = [];
-    for (const s of frontier) {
-      for (const n of connectedNeighbors(board, s)) {
-        if (seen.has(key(n))) continue;
-        seen.add(key(n));
-        prev.set(key(n), key(s));
-        if (n.q === to.q && n.r === to.r) {
-          const path: Hex[] = [];
-          let k: string | undefined = key(n);
-          while (k && k !== key(start)) {
-            const [q, r] = k.split(',').map(Number) as [number, number];
-            path.unshift({ q, r });
-            k = prev.get(k);
-          }
-          return path;
-        }
-        if (hostileShipsAt(board, n, playerId).length === 0) next.push(n);
-      }
-    }
-    frontier = next;
-  }
-  return null;
+/** Where one ship could end a move of up to `steps` jumps. */
+export function reachableSectors(board: Board, from: Hex, playerId: string, steps: number, jump = false): Sector[] {
+  return [...paths(board, from, playerId, steps, jump).values()].map((p) => sectorAt(board, p[p.length - 1]!)!);
+}
+
+/** Shortest path for one ship from `from` to `to`, following the same stopping rules, or null. */
+export function findPath(board: Board, from: Hex, to: Hex, playerId: string, steps: number, jump = false): Hex[] | null {
+  return paths(board, from, playerId, steps, jump).get(`${to.q},${to.r}`) ?? null;
 }

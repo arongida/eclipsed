@@ -5,7 +5,7 @@ import { totalDiscs, upkeep } from './economy.js';
 import { applyMove, createGame } from './game.js';
 import { unpinnedCount } from './map.js';
 import { blueprintProblem } from './ships.js';
-import { RARE_TECHS, TECHS, allTechTiles, techCost, techVp } from './tech.js';
+import { RARE_TECHS, allTechTiles, drawTechs, techCost, techVp } from './tech.js';
 import type { GameState, Move, Sector } from './types.js';
 
 function must(state: GameState, playerId: string, move: Move): GameState {
@@ -32,13 +32,41 @@ function offer(s: GameState, id: string) {
   player(s, 'a').storage.science = 30;
 }
 
-test('rare techs: one copy each, fixed price, no track', () => {
-  assert.ok(RARE_TECHS.length >= 6);
-  for (const id of RARE_TECHS) {
-    assert.equal(allTechTiles().filter((x) => x === id).length, 1, id);
-    assert.equal(techCost(id, RARE_TECHS.filter((x) => x !== id)), TECHS[id]!.cost, 'no discount');
-  }
-  assert.equal(techVp(RARE_TECHS), 0, 'rare techs score no track VP');
+test('rare techs: one copy each, on a track of your choice, with its discount', () => {
+  assert.equal(RARE_TECHS.length, 14);
+  for (const id of RARE_TECHS) assert.equal(allTechTiles().filter((x) => x === id).length, 1, id);
+  const owner = { techs: ['plasma', 'aegis', 'fusion'] };
+  assert.equal(techCost('metasynthesis', owner), 17 - 2, 'cheapest on the longest track');
+  assert.equal(techCost('metasynthesis', owner, 'grid'), 17 - 1);
+  assert.equal(techCost('metasynthesis', owner, 'nano'), 17);
+  let s = game();
+  player(s, 'a').techs = ['plasma', 'aegis', 'neural'];
+  offer(s, 'sentient-hull');
+  s = must(s, 'a', { type: 'research', tech: 'sentient-hull' });
+  assert.equal(player(s, 'a').rareTracks!['sentient-hull'], 'military', 'the longest track unless told otherwise');
+  assert.equal(techVp(player(s, 'a')), 1, 'it counts for VP there');
+  s = must(s, 'b', { type: 'pass', reactions: false });
+  offer(s, 'flex-hull');
+  s = must(s, 'a', { type: 'research', tech: 'flex-hull', tracks: { 'flex-hull': 'nano' } });
+  assert.equal(player(s, 'a').rareTracks!['flex-hull'], 'nano');
+});
+
+test('a track holds 7 techs', () => {
+  const s = game();
+  const a = player(s, 'a');
+  a.techs = ['neutron-bombs', 'starbase-tech', 'plasma', 'aegis', 'advanced-mining', 'stellar', 'neural'];
+  assert.equal(techVp(a), 5);
+  offer(s, 'plasma-torpedo');
+  assert.equal(applyMove(s, 'a', { type: 'research', tech: 'plasma-torpedo' }).ok, false);
+  offer(s, 'flex-hull');
+  assert.equal(applyMove(s, 'a', { type: 'research', tech: 'flex-hull', tracks: { 'flex-hull': 'military' } }).ok, false);
+  assert.ok(applyMove(s, 'a', { type: 'research', tech: 'flex-hull' }).ok, 'other tracks have room');
+});
+
+test('rare techs come up on top of the usual number of tiles', () => {
+  const bag = ['metasynthesis', ...Array<string>(20).fill('plasma')];
+  assert.equal(drawTechs(bag, 2, 'start', 2).drawn.length, 13);
+  assert.equal(drawTechs(bag, 4, 'round', 2).drawn.length, 8);
 });
 
 test('Quantum Grid: two more discs', () => {

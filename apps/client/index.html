@@ -66,12 +66,15 @@
       .tech.owned .price { background: var(--cat); }
       .tech .price s { margin-left: 4px; font-weight: 400; opacity: 0.6; }
       .tech .text { color: #b7c0d2; margin: 4px 0 6px; }
-      .tech .use { color: #8b97b0; font-size: 11px; margin: -2px 0 6px; }
+      .tech .use {  color: #8b97b0; font-size: 11px; margin: -2px 0 6px; }
       .tech .pips { display: flex; gap: 3px; }
       .tech .pips i { width: 8px; height: 8px; border-radius: 2px; background: var(--cat); }
       .tech button { margin-top: 8px; padding: 5px 12px; font-size: 13px; background: var(--cat); }
+      .tech .tracks { display: flex; gap: 5px; }
+      .tech .tracks button { flex: 1; padding: 5px 4px; }
       .tech-col .empty { color: #5b6478; font-size: 12px; margin-top: 8px; }
-      #upgrade-blueprints { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+      #upgrade-dialog .card { width: min(1180px, 97vw); }
+      #upgrade-blueprints { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 12px; }
       .bp { border: 1px solid #2a3550; border-radius: 10px; padding: 10px; background: #0b1120; transition: border-color 0.15s; }
       .bp.active { border-color: #e8c547; }
       .bp-head { display: flex; align-items: center; gap: 8px; }
@@ -224,7 +227,7 @@
       <div class="card">
         <button class="close" type="button" aria-label="Close">×</button>
         <h2 id="upgrade-title">Upgrade ships</h2>
-        <p>Click a slot, then a part. Place up to 2 new parts; removing parts is free. Every design needs a drive and enough energy, and changes apply to all your ships of that type.</p>
+        <p>Click a slot, then a part. Place up to 2 new parts; removing parts is free. Every design needs enough energy, and a drive unless it's a Starbase, and changes apply to all your ships of that type.</p>
         <div id="upgrade-blueprints"></div>
         <div id="upgrade-tray"></div>
         <div class="row" style="display:flex; gap:8px; margin-top:16px; align-items:center">

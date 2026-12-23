@@ -4,12 +4,19 @@ import {
   DISCOVERIES,
   DISCOVERY_VP,
   STRUCTURES,
-  POPULATION_PER_TRACK,
-  PRODUCTION,
-  UPKEEP,
   HEX_DIRECTIONS,
   MAP_RADIUS,
   NPC_STATS,
+  RELIC_REWARD,
+  SHIP_TECH,
+  canExploreMore,
+  economyOf,
+  exploreTargets,
+  friendly,
+  influenceSpaces,
+  npcStats,
+  structureCost,
+  techDef,
   PARTS,
   RESOURCES,
   ROUNDS,
@@ -27,12 +34,10 @@ import {
   buildCost,
   canAct,
   canReact,
-  explorableZones,
   findPath,
   hexCorners,
   hexToPixel,
   pixelToHex,
-  TECHS,
   incomePreview,
   influenceTargets,
   isNpc,
@@ -63,7 +68,7 @@ import {
 } from '@eclipsed/rules';
 import { sound, type Sfx } from '../sound';
 import { Starfield } from '../Starfield';
-import { OrdersDialog, ResearchDialog, SPECIES_STYLE, SpeciesDialog, UpgradeDialog, techUse } from '../dialogs';
+import { OrdersDialog, ResearchDialog, SpeciesDialog, UpgradeDialog, gunSummary, speciesStyle, techUse } from '../dialogs';
 import type { GameConnection } from '../net';
 import { ACCENT, CENTER_FILL, DANGER, EDGE, FONT, INK, MUTED, PLAYER_COLORS, RESOURCE_COLORS, RESOURCE_CSS, SECTOR_FILL, WORMHOLE } from '../theme';
 
@@ -143,7 +148,7 @@ export class GameScene extends Phaser.Scene {
 
   preload() {
     const art = ['background', 'planet-money', 'planet-science', 'planet-materials', 'planet-wild', 'planet-ring', 'planet-orbital', 'structure-monolith', 'discovery'];
-    for (const k of ['interceptor', 'cruiser', 'dreadnought', 'ancient', 'guardian', 'gcds']) art.push(`ship-${k}`, `ship-${k}-glow`);
+    for (const k of ['interceptor', 'cruiser', 'dreadnought', 'starbase', 'ancient', 'guardian', 'gcds']) art.push(`ship-${k}`, `ship-${k}-glow`);
     for (const key of art) this.load.image(key, `/art/${key}.png`);
   }
 
@@ -300,10 +305,11 @@ export class GameScene extends Phaser.Scene {
     // Build and Move also work as reactions after passing.
     const shipping = !!me && (acting || canReact(v, me.id));
     const ships = this.plannedShips(v);
-    const board = { sectors: v.sectors, ships, players: v.players };
+    const board = { sectors: v.sectors, ships, players: v.players, edition: v.edition };
 
-    if (acting && this.mode.kind === 'explore') {
-      for (const z of explorableZones(v, me!.id)) this.drawZone(z, () => this.send({ type: 'explore', q: z.q, r: z.r }));
+    // Some species explore again in the same action: the zones light up by themselves.
+    if ((acting && this.mode.kind === 'explore') || (me && !me.autopilot && canExploreMore(v, me.id))) {
+      for (const z of exploreTargets(v, me!.id)) this.drawZone(z, () => this.send({ type: 'explore', q: z.q, r: z.r }));
     }
 
     const resolvingUpkeep = !!me && v.phase === 'upkeep' && v.upkeepPending.includes(me.id);
@@ -314,8 +320,9 @@ export class GameScene extends Phaser.Scene {
     // Move mode: where the selected ship can go, and which sectors hold ships that can leave.
     const mode = this.mode;
     const selectedShip = mode.kind === 'move' && mode.selected ? ships.find((x) => x.id === mode.selected) : undefined;
-    const range = selectedShip && me ? blueprintStats(selectedShip.type!, me.blueprints[selectedShip.type!]).move : 0;
-    const destinations = selectedShip ? reachableSectors(board, selectedShip, me!.id, range) : [];
+    const drive = selectedShip && me ? blueprintStats(selectedShip.type!, me.blueprints[selectedShip.type!], me) : null;
+    const range = drive?.move ?? 0;
+    const destinations = selectedShip ? reachableSectors(board, selectedShip, me!.id, range, drive?.jump) : [];
 
     for (const sector of v.sectors) {
       if (resolvingUpkeep && sector.owner === me!.id) {
@@ -341,13 +348,13 @@ export class GameScene extends Phaser.Scene {
             highlight: isDest ? 'target' : sameHex(sector, selectedShip) ? 'chosen' : null,
             onClick: isDest
               ? () => {
-                  const path = findPath(board, selectedShip, sector, me!.id, range);
+                  const path = findPath(board, selectedShip, sector, me!.id, range, drive?.jump);
                   if (path) this.setMode({ kind: 'move', moves: [...mode.moves, { shipId: selectedShip.id, path }], selected: null });
                 }
               : () => this.setMode({ ...mode, selected: null }),
           });
         } else {
-          const movable = mode.moves.length < activationsFor(me!, 'move') && unpinnedCount(board, sector, me!.id) > 0;
+          const movable = mode.moves.length < activationsFor(me!, 'move') && unpinnedCount(board, sector, me!.id) > 0 && shipsAt(board, sector).some((x) => x.owner === me!.id && x.type !== 'starbase');
           this.drawSector(v, sector, { highlight: movable ? 'target' : null, onClick: movable ? () => this.pickShip(v, board, sector) : undefined });
         }
         continue;
@@ -399,7 +406,7 @@ export class GameScene extends Phaser.Scene {
     const mode = this.mode;
     if (mode.kind !== 'move') return;
     const mine = shipsAt(board, sector).filter((x) => x.owner === me.id);
-    const kinds = SHIP_TYPES.filter((t) => mine.some((x) => x.type === t));
+    const kinds = SHIP_TYPES.filter((t) => t !== 'starbase' && mine.some((x) => x.type === t));
     const choose = (t: ShipType) => {
       // Prefer a ship that hasn't moved yet this action.
       const moved = new Set(mode.moves.map((m) => m.shipId));
@@ -578,7 +585,7 @@ export class GameScene extends Phaser.Scene {
         this.redraw();
       });
       b.setX(this.scale.width - b.width - 10);
-      if (!this.panelOpen && this.view && (canAct(this.view, this.view.you ?? '') || canReact(this.view, this.view.you ?? ''))) {
+      if (!this.panelOpen && this.view && (canAct(this.view, this.view.you ?? '') || canExploreMore(this.view, this.view.you ?? '') || canReact(this.view, this.view.you ?? ''))) {
         b.setBackgroundColor(ACCENT).setColor('#05070d').setText('Your turn ▶');
         b.setX(this.scale.width - b.width - 10);
       }
@@ -663,6 +670,15 @@ export class GameScene extends Phaser.Scene {
       d.setScale((size * 0.3) / d.height);
       this.board.add(d);
       this.tweens.add({ targets: d, scale: { from: d.scale, to: d.scale * 1.12 }, duration: 900, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+    }
+    // A relic, for the Relic Key: a small cut gem beside the VP.
+    if (tile(s.tileId).relic) {
+      const gem = this.add.graphics({ x: x - size * 0.33, y: y - size * 0.42 });
+      const k = Math.max(3, size * 0.075);
+      const cut = [new Phaser.Math.Vector2(0, -k * 1.4), new Phaser.Math.Vector2(k, 0), new Phaser.Math.Vector2(0, k * 1.4), new Phaser.Math.Vector2(-k, 0)];
+      gem.fillStyle(0xbfe9ff, 1).fillPoints(cut, true);
+      gem.lineStyle(1, 0x05070d, 0.8).strokePoints(cut, true, true);
+      this.board.add(gem);
     }
     // Monoliths stand on the left edge; Orbitals show up as a planet-like square.
     const monoliths = s.structures.filter((k) => k === 'monolith').length;
@@ -882,7 +898,7 @@ export class GameScene extends Phaser.Scene {
       const status =
         v.status === 'lobby' ? (p.id === v.hostId ? 'host' : '')
         : v.phase === 'upkeep' ? (v.upkeepPending.includes(p.id) ? 'short on upkeep' : 'ready')
-        : p.passed ? (active ? 'reacting' : 'passed') : active ? 'playing' : '';
+        : p.eliminated ? 'out of the game' : p.passed ? (active ? 'reacting' : 'passed') : active ? 'playing' : '';
       const hiddenRep = p.id !== v.you && v.status !== 'finished' && p.reputation.length > 0 ? ` +${p.reputation.length}?` : '';
       // Two lines: name and score/status, then species (and autopilot) in small type.
       this.panel.add(this.add.text(x + 18, y, `${p.name}${p.id === v.you ? ' (you)' : ''}`, { fontFamily: FONT, fontSize: '14px', color: INK, fontStyle: active ? 'bold' : 'normal' }));
@@ -891,7 +907,7 @@ export class GameScene extends Phaser.Scene {
           .text(x + w, y, [v.status === 'lobby' ? '' : `${sc[p.id] ?? 0}${hiddenRep} VP`, status].filter(Boolean).join(' · '), { fontFamily: FONT, fontSize: '13px', color: active ? ACCENT : MUTED })
           .setOrigin(1, 0),
       );
-      const sp = SPECIES_STYLE[p.species ?? 'terran'];
+      const sp = speciesStyle(p.species ?? 'terran');
       const sub = this.add.text(x + 18, y + 18, `${sp.mark} ${SPECIES[p.species ?? 'terran'].name}`, { fontFamily: FONT, fontSize: '11px', color: sp.color });
       this.panel.add(sub);
       if (p.autopilot) this.panel.add(this.add.text(x + 24 + sub.width, y + 18, '· on autopilot', { fontFamily: FONT, fontSize: '11px', color: ACCENT }));
@@ -977,6 +993,11 @@ export class GameScene extends Phaser.Scene {
       });
     }
 
+    if (me?.relics && v.status === 'playing') {
+      text(`${me.relics} relic${me.relics === 1 ? '' : 's'} to open: take ${RELIC_REWARD} of one resource${me.relics === 1 ? '' : ' for each'}.`, 13, ACCENT);
+      buttonRow(RESOURCES.map((r) => ({ label: `+${RELIC_REWARD} ${r}`, onClick: () => this.send({ type: 'claimRelic', resource: r }) })));
+    }
+
     if (me && v.status === 'playing' && v.diplomacy) this.drawDiplomacy(v, me, text, buttonRow);
 
     if (v.status === 'playing' && me && v.phase === 'upkeep') {
@@ -997,7 +1018,7 @@ export class GameScene extends Phaser.Scene {
     } else if (v.status === 'playing' && me) {
       if (v.pending && v.pending.playerId === me.id) {
         const n = v.pending.rotations.length;
-        const guarded = tile(v.pending.tileId).guards.length > 0;
+        const guarded = tile(v.pending.tileId).guards.some((g) => !friendly(v, me.id, g));
         text(
           `Place your ring ${roman(v.pending.ring)} sector. It must connect a wormhole to one of yours.${guarded ? ' It is guarded: you can take it only after beating its guards.' : ''}`,
           13,
@@ -1007,10 +1028,14 @@ export class GameScene extends Phaser.Scene {
           ...(n > 1 ? [{ label: `Rotate (${(this.rotationIndex % n) + 1}/${n})`, onClick: () => { this.rotationIndex++; this.redraw(); }, kind: 'secondary' as const }] : []),
           ...(guarded ? [] : [{ label: 'Place + take control', onClick: () => this.place(true), kind: me.discsOnTrack > 0 ? ('primary' as const) : ('disabled' as const) }]),
           { label: guarded ? 'Place' : 'Place only', onClick: () => this.place(false), kind: guarded ? 'primary' : 'secondary' },
-          { label: 'Discard', onClick: () => this.send({ type: 'discardSector' }), kind: 'secondary' },
+          ...(v.pending.other ? [{ label: 'See the other sector', onClick: () => { this.rotationIndex = 0; this.send({ type: 'swapSector' }); }, kind: 'secondary' as const }] : []),
+          { label: v.pending.other ? 'Discard both' : 'Discard', onClick: () => this.send({ type: 'discardSector' }), kind: 'secondary' },
         ]);
       } else if (v.pending) {
         text(`${v.players.find((p) => p.id === v.pending!.playerId)?.name ?? 'Someone'} is placing a sector.`, 13, MUTED);
+      } else if (canExploreMore(v, me.id) && !me.autopilot) {
+        text('Explore another sector as part of the same action: click a glowing zone, or stop here.', 13, ACCENT);
+        buttonRow([{ label: 'Done exploring', onClick: () => this.send({ type: 'endExplore' }), kind: 'secondary' }]);
       } else if (canAct(v, me.id) || canReact(v, me.id)) {
         this.drawActions(v, me, text, buttonRow);
       } else {
@@ -1034,9 +1059,9 @@ export class GameScene extends Phaser.Scene {
       text(`Winner: ${names.join(' and ')}`, 17, ACCENT, true);
       const breakdown = scoreBreakdown(v);
       const rows = [...v.players].sort((a, b) => (breakdown[b.id]?.total ?? 0) - (breakdown[a.id]?.total ?? 0));
-      text(['Final scores (sectors + reputation + techs + discoveries + monoliths + diplomacy):', ...rows.map((p) => {
+      text(['Final scores (sectors + reputation + techs + discoveries + monoliths + diplomacy + species):', ...rows.map((p) => {
         const b = breakdown[p.id]!;
-        return `${p.name}: ${b.total} VP  (${b.sectors} + ${b.reputation} + ${b.techs} + ${b.discoveries} + ${b.monoliths} + ${b.diplomacy})`;
+        return `${p.name}: ${b.total} VP  (${b.sectors} + ${b.reputation} + ${b.techs} + ${b.discoveries} + ${b.monoliths} + ${b.diplomacy} + ${b.species})`;
       })].join('\n'), 13, INK);
       buttonRow([{ label: 'Game summary', onClick: () => this.showSummary(v) }]);
     }
@@ -1145,10 +1170,11 @@ export class GameScene extends Phaser.Scene {
       this.panel.add(this.add.text(tx, ty, t, { fontFamily: FONT, fontSize: `${size}px`, color }).setOrigin(origin, 0));
 
     // Population tracks.
-    const slots = POPULATION_PER_TRACK;
+    const tables = economyOf(me);
+    const slots = tables.cubes;
     const slotW = innerW / (slots + 1);
     for (const r of RESOURCES) {
-      const placed = POPULATION_PER_TRACK - me.populationOnTrack[r];
+      const placed = slots - me.populationOnTrack[r];
       const change = income[r];
       const label = this.add.text(inner, y, `${me.storage[r]} ${r}`, { fontFamily: FONT, fontSize: '13px', color: RESOURCE_CSS[r], fontStyle: 'bold' });
       this.panel.add(label);
@@ -1159,7 +1185,7 @@ export class GameScene extends Phaser.Scene {
       y += 17;
       const g = this.add.graphics();
       this.panel.add(g);
-      // Slot 0 is the base production, always visible; slots 1..12 hold the cubes.
+      // Slot 0 is the base production, always visible; the other slots hold the cubes.
       for (let i = 0; i <= slots; i++) {
         const cx = inner + slotW * (i + 0.5);
         this.anchors.track[r][i] = { x: cx, y: y + 11 };
@@ -1167,7 +1193,7 @@ export class GameScene extends Phaser.Scene {
         const current = i === placed;
         g.fillStyle(current ? RESOURCE_COLORS[r] : 0x0b1120, current ? 0.35 : 1).fillRoundedRect(cx - slotW / 2 + 1, y, slotW - 2, 22, 3);
         if (uncovered) {
-          small(cx, y + 5, `${PRODUCTION[i] ?? ''}`, current ? INK : MUTED, current ? 11 : 10);
+          small(cx, y + 5, `${tables.production[i] ?? ''}`, current ? INK : MUTED, current ? 11 : 10);
         } else {
           g.fillStyle(RESOURCE_COLORS[r], 1).fillRect(cx - 6, y + 5, 12, 12);
           g.lineStyle(1, 0x05070d, 0.8).strokeRect(cx - 6, y + 5, 12, 12);
@@ -1177,7 +1203,7 @@ export class GameScene extends Phaser.Scene {
     }
 
     // Influence track: discs cover upkeep coins, rightmost first.
-    const spaces = speciesOf(me).discs;
+    const spaces = influenceSpaces(me);
     const discW = innerW / spaces;
     const off = uncoveredSpaces(me);
     // Extra discs that don't fit are stacked on the first space.
@@ -1197,7 +1223,7 @@ export class GameScene extends Phaser.Scene {
       const current = i === off - 1;
       tg.fillStyle(current ? 0xe8c547 : 0x0b1120, current ? 0.3 : 1).fillRoundedRect(cx - discW / 2 + 1, y, discW - 2, 22, 3);
       if (uncovered) {
-        small(cx, y + 5, `${UPKEEP[Math.min(i + 1, UPKEEP.length - 1)]}`, current ? INK : MUTED, current ? 11 : 10);
+        small(cx, y + 5, `${tables.upkeep[Math.min(i + 1, tables.upkeep.length - 1)]}`, current ? INK : MUTED, current ? 11 : 10);
       } else {
         tg.fillStyle(discColor, 1).fillCircle(cx, y + 11, Math.min(8, discW / 2 - 2));
         tg.lineStyle(1, 0x05070d, 0.8).strokeCircle(cx, y + 11, Math.min(8, discW / 2 - 2));
@@ -1228,7 +1254,7 @@ export class GameScene extends Phaser.Scene {
     }
     y += 20;
     const rep = me.reputation.reduce((a, b) => a + b, 0);
-    small(inner, y, `Techs ${me.techs.length} (${techVp(me.techs)} VP) · Reputation ${rep} VP${me.reputation.length ? ` (${me.reputation.join(', ')})` : ''}`, MUTED, 11, 0);
+    small(inner, y, `Techs ${me.techs.length} (${techVp(me)} VP) · Reputation ${rep} VP${me.reputation.length ? ` (${me.reputation.join(', ')})` : ''}`, MUTED, 11, 0);
     y += 16;
     const kept = me.discoveries.filter((d) => d.status === 'kept').length;
     const used = me.discoveries.filter((d) => d.status === 'used').length;
@@ -1272,11 +1298,11 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     if (mode.kind === 'build') {
-      const costOf = (b: Buildable) => (isStructure(b) ? STRUCTURES[b].cost : buildCost(me, b));
+      const costOf = (b: Buildable) => (isStructure(b) ? structureCost(me, b) : buildCost(me, b));
       const cost = mode.builds.reduce((a, b) => a + costOf(b.ship), 0);
       text(`${reacting ? 'Reaction: build' : 'Build'} (${mode.builds.length}/${buildLimit}, ${cost} materials): pick a type, then click a sector you control.`, 13, ACCENT);
       buttonRow(
-        SHIP_TYPES.map((t) => {
+        SHIP_TYPES.filter((t) => !SHIP_TECH[t] || me.techs.includes(SHIP_TECH[t]!)).map((t) => {
           const have = v.ships.filter((s) => s.owner === me.id && s.type === t).length + mode.builds.filter((b) => b.ship === t).length;
           const label = `${SHIP_CLASSES[t].name} ${buildCost(me, t)}`;
           return { label: mode.ship === t ? `▸ ${label}` : label, onClick: () => this.setMode({ ...mode, ship: t }), kind: have >= SHIP_CLASSES[t].limit ? ('disabled' as const) : mode.ship === t ? ('primary' as const) : ('secondary' as const) };
@@ -1286,7 +1312,7 @@ export class GameScene extends Phaser.Scene {
       if (structures.length) {
         buttonRow(
           structures.map((k) => {
-            const label = `${STRUCTURES[k].name} ${STRUCTURES[k].cost}`;
+            const label = `${STRUCTURES[k].name} ${structureCost(me, k)}`;
             return { label: mode.ship === k ? `▸ ${label}` : label, onClick: () => this.setMode({ ...mode, ship: k }), kind: mode.ship === k ? ('primary' as const) : ('secondary' as const) };
           }),
         );
@@ -1327,7 +1353,7 @@ export class GameScene extends Phaser.Scene {
     }
     text(hasDisc ? 'Your turn. Each action uses an influence disc, which raises upkeep.' : 'Your turn. No discs left: you can only pass.', 13, ACCENT);
     buttonRow([
-      { label: 'Explore', onClick: () => this.setMode({ kind: 'explore' }), kind: hasDisc && explorableZones(v, me.id).length > 0 ? 'primary' : 'disabled' },
+      { label: 'Explore', onClick: () => this.setMode({ kind: 'explore' }), kind: hasDisc && exploreTargets(v, me.id).length > 0 ? 'primary' : 'disabled' },
       { label: 'Influence', onClick: () => this.setMode({ kind: 'influence', steps: [] }), kind: hasDisc ? 'primary' : 'disabled' },
       { label: 'Research', onClick: () => this.research.open(v, me, true), kind: hasDisc ? 'primary' : 'disabled' },
       { label: 'Upgrade', onClick: () => this.upgradeDialog.open(me), kind: hasDisc ? 'primary' : 'disabled' },
@@ -1390,13 +1416,14 @@ export class GameScene extends Phaser.Scene {
           s.planets
             .map((p) => {
               const kind = p.type === 'orbital' ? 'Orbital (money/science)' : `${p.advanced ? 'advanced ' : ''}${p.type}`;
-              const need = p.advanced && p.type !== 'wild' && p.type !== 'orbital' ? ` (needs ${TECHS[ADVANCED_PLANET_TECH[p.type]]?.name ?? 'a tech'})` : '';
+              const need = p.advanced && p.type !== 'wild' && p.type !== 'orbital' ? ` (needs ${techDef(ADVANCED_PLANET_TECH[p.type])?.name ?? 'a tech'})` : '';
               return `${kind}${need}${p.cube ? ' ■' : ''}`;
             })
             .join(', '),
       );
     }
     for (const k of s.structures) lines.push(k === 'monolith' ? 'Monolith: 3 VP at the end' : 'Orbital: one more population square');
+    if (tile(s.tileId).relic) lines.push(`A relic: ${RELIC_REWARD} resources with the Relic Key tech`);
     if (s.discovery) lines.push('A face-down discovery waits here');
     const ships = shipsAt(v, s);
     const groups = new Map<string, Ship[]>();
@@ -1406,9 +1433,9 @@ export class GameScene extends Phaser.Scene {
       const who = isNpc(x.owner) ? '' : `${this.ownerLabel(x.owner)}: `;
       const player = v.players.find((p) => p.id === x.owner);
       const name = isNpc(x.owner) ? NPC_STATS[x.owner].name : SHIP_CLASSES[x.type!].name;
-      const st = isNpc(x.owner) ? NPC_STATS[x.owner] : player && x.type ? blueprintStats(x.type, player.blueprints[x.type]) : null;
+      const st = isNpc(x.owner) ? npcStats(x.owner, v.edition) : player && x.type ? blueprintStats(x.type, player.blueprints[x.type], player) : null;
       const stats = st
-        ? ` (${[`init ${st.initiative}`, `hull ${st.hull}`, st.computer ? `+${st.computer} hit` : '', st.shield ? `−${st.shield} shield` : '', `guns ${st.cannons.join('+') || 'none'}`].filter(Boolean).join(', ')})`
+        ? ` (${[`init ${st.initiative}`, `hull ${st.hull}`, st.computer ? `+${st.computer} hit` : '', st.shield ? `−${st.shield} shield` : '', `guns ${gunSummary(st)}`].filter(Boolean).join(', ')})`
         : '';
       lines.push(`${who}${list.length > 1 ? `${list.length} × ` : ''}${name}${stats}`);
     }
@@ -1444,7 +1471,7 @@ export class GameScene extends Phaser.Scene {
         if (pl.cube && sec.owner) {
           const color = this.ownerColor(sec.owner);
           if (sec.owner === you && prevMe && me) {
-            const slot = POPULATION_PER_TRACK - me.populationOnTrack[pl.cube] - cubesPlaced[pl.cube]!;
+            const slot = economyOf(me).cubes - me.populationOnTrack[pl.cube] - cubesPlaced[pl.cube]!;
             cubesPlaced[pl.cube]!++;
             this.fly(this.cubeToken(color), this.anchors.track[pl.cube][slot] ?? at, at, stagger(), undefined, RESOURCE_COLORS[pl.cube], 'cube');
           } else {
@@ -1453,9 +1480,9 @@ export class GameScene extends Phaser.Scene {
         } else if (was && old?.owner) {
           const color = this.ownerColor(old.owner);
           if (old.owner === you && me) {
-            const slot = POPULATION_PER_TRACK - me.populationOnTrack[was] + 1 + cubesBack[was]!;
+            const slot = economyOf(me).cubes - me.populationOnTrack[was] + 1 + cubesBack[was]!;
             cubesBack[was]!++;
-            this.fly(this.cubeToken(color), at, this.anchors.track[was][Math.min(slot, POPULATION_PER_TRACK)] ?? at, stagger(), undefined, RESOURCE_COLORS[was]);
+            this.fly(this.cubeToken(color), at, this.anchors.track[was][Math.min(slot, economyOf(me).cubes)] ?? at, stagger(), undefined, RESOURCE_COLORS[was]);
           } else {
             this.fadeOut(this.cubeToken(color), at, stagger());
           }
@@ -1487,14 +1514,14 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (me && prevMe) {
-      // More discs in all (Quantum Grid): they cover the track's first open spaces again.
+      // More discs in all (Quantum Grid, Automation): they cover the track's first open spaces again.
       for (let i = 1; i <= totalDiscs(me) - totalDiscs(prevMe); i++) {
         const at = this.anchors.discs[Math.max(0, uncoveredSpaces(prevMe) - i)];
         if (at) this.popIn(this.discToken(this.ownerColor(me.id)), at, 300 + stagger(), 'disc');
       }
       // Say what a new tech does and how to use it, however it was gained.
       const learned = me.techs.filter((id) => !prevMe.techs.includes(id));
-      if (learned.length) this.showToast(learned.map((id) => `${TECHS[id]?.name}: ${TECHS[id]?.text} ${techUse(id)}`).join('\n'), ACCENT, 8000);
+      if (learned.length) this.showToast(learned.map((id) => `${techDef(id, me)?.name}: ${techDef(id, me)?.text} ${techUse(id)}`).join('\n'), ACCENT, 8000);
     }
 
     // Ships: glide along the move, pop in when built.
@@ -1737,8 +1764,8 @@ export class GameScene extends Phaser.Scene {
     // Where the points came from.
     const breakdown = scoreBreakdown(v);
     const rows = [...v.players].sort((a, b) => (breakdown[b.id]?.total ?? 0) - (breakdown[a.id]?.total ?? 0));
-    const heads = ['', 'Sectors', 'Rep.', 'Techs', 'Disc.', 'Monol.', 'Dipl.', 'Total'];
-    const colX = (i: number) => left + 24 + (i === 0 ? 0 : 150 + (i - 1) * ((W - 190) / 7));
+    const heads = ['', 'Sectors', 'Rep.', 'Techs', 'Disc.', 'Monol.', 'Dipl.', 'Species', 'Total'];
+    const colX = (i: number) => left + 24 + (i === 0 ? 0 : 150 + (i - 1) * ((W - 190) / 8));
     let y = cy + ch + 38;
     heads.forEach((hd, i) => this.overlay.add(this.add.text(colX(i), y, hd, { fontFamily: FONT, fontSize: '12px', color: MUTED })));
     y += 20;
@@ -1746,8 +1773,8 @@ export class GameScene extends Phaser.Scene {
       const b = breakdown[p.id]!;
       this.overlay.add(this.add.graphics().fillStyle(PLAYER_COLORS[p.color], 1).fillCircle(colX(0) + 6, y + 8, 6));
       this.overlay.add(this.add.text(colX(0) + 18, y, p.name, { fontFamily: FONT, fontSize: '14px', color: INK, fontStyle: v.winnerIds.includes(p.id) ? 'bold' : 'normal' }));
-      [b.sectors, b.reputation, b.techs, b.discoveries, b.monoliths, b.diplomacy, b.total].forEach((x, i) =>
-        this.overlay.add(this.add.text(colX(i + 1), y, `${x}`, { fontFamily: FONT, fontSize: '14px', color: i === 6 ? ACCENT : INK, fontStyle: i === 6 ? 'bold' : 'normal' })),
+      [b.sectors, b.reputation, b.techs, b.discoveries, b.monoliths, b.diplomacy, b.species, b.total].forEach((x, i) =>
+        this.overlay.add(this.add.text(colX(i + 1), y, `${x}`, { fontFamily: FONT, fontSize: '14px', color: i === 7 ? ACCENT : INK, fontStyle: i === 7 ? 'bold' : 'normal' })),
       );
       y += 22;
     }
@@ -1875,6 +1902,10 @@ export class GameScene extends Phaser.Scene {
       if (!e) return;
       if (e.kind === 'round') {
         roundText.setText(`Engagement round ${e.n}`);
+        return;
+      }
+      if (e.kind === 'missiles') {
+        roundText.setText('Missiles away!');
         return;
       }
       if (e.kind === 'retreat') {

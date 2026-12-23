@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { isHit, runCombatPhase } from './combat.js';
 import { applyMove, buildCost, canAct, createGame, scores, upgradeState, viewFor } from './game.js';
 import { explorableZones, reachableSectors, sectorAt, unpinnedCount } from './map.js';
-import { INFLUENCE_DISCS, UPKEEP, production } from './economy.js';
-import { STARTING_BLUEPRINTS, blueprintProblem, blueprintStats } from './ships.js';
+import { DISCOVERIES } from './discovery.js';
+import { INFLUENCE_DISCS, POPULATION_PER_TRACK, UPKEEP, production } from './economy.js';
+import { NPC_STATS, PARTS, STARTING_BLUEPRINTS, blueprintProblem, blueprintStats } from './ships.js';
 import { TECHS, techCost, techVp } from './tech.js';
 import type { GameState, Move, Sector } from './types.js';
 
@@ -75,22 +76,23 @@ test('a 6 always hits, a 1 always misses, otherwise computers and shields count'
 test('research takes a tech from the market and gets cheaper along a track', () => {
   let s = game();
   player(s, 'a').storage.science = 20;
-  const tech = s.techMarket[0]!;
+  const tech = 'plasma';
+  s.techMarket.push(tech);
   const before = player(s, 'a').storage.science;
   const copies = s.techMarket.filter((x) => x === tech).length;
   s = must(s, 'a', { type: 'research', tech });
-  assert.deepEqual(player(s, 'a').techs, [tech]);
-  assert.equal(player(s, 'a').storage.science, before - techCost(tech, []));
+  assert.deepEqual(player(s, 'a').techs, ['starbase-tech', tech]);
+  assert.equal(player(s, 'a').storage.science, before - techCost(tech, { techs: ['starbase-tech'] }));
   assert.equal(s.techMarket.filter((x) => x === tech).length, copies - 1);
   // A second tech in the same category is cheaper.
   const other = Object.values(TECHS).find((t) => t.category === TECHS[tech]!.category && t.id !== tech && t.cost > t.minCost)!;
-  assert.ok(techCost(other.id, [tech]) < techCost(other.id, []));
+  assert.ok(techCost(other.id, { techs: [tech] }) < techCost(other.id, { techs: [] }));
   assert.match(refused(s, 'b', { type: 'research', tech: 'disruptor' }), /market|costs/);
 });
 
 test('tech tracks score at the end', () => {
-  assert.equal(techVp(['plasma', 'disruptor', 'quantum']), 0);
-  assert.equal(techVp(['plasma', 'disruptor', 'quantum', 'advanced-mining']), 1);
+  assert.equal(techVp({ techs: ['plasma', 'aegis', 'neural', 'quantum'] }), 0);
+  assert.equal(techVp({ techs: ['plasma', 'aegis', 'neural', 'advanced-mining'] }), 1);
 });
 
 test('the market refills each round, and the bag stays secret', () => {
@@ -136,8 +138,7 @@ test('build pays materials, only in your sectors, within the limits', () => {
   assert.match(refused(s, 'a', { type: 'build', builds: [{ ship: 'dreadnought', q: h.q, r: h.r }] }), /costs/);
   s = must(s, 'a', { type: 'build', builds: [{ ship: 'interceptor', q: h.q, r: h.r }] });
   assert.equal(player(s, 'a').storage.materials, mats - buildCost(player(s, 'a'), 'interceptor'));
-  assert.equal(s.ships.filter((x) => x.owner === 'a').length, 1);
-  assert.equal(buildCost({ techs: ['orbital-yards'] }, 'interceptor'), 2);
+  assert.equal(s.ships.filter((x) => x.owner === 'a').length, 2, 'with the one from the start');
 });
 
 // ---- Movement ---------------------------------------------------------------------
@@ -232,16 +233,130 @@ test('players fight each other, then the survivor bombs the population', () => {
   assert.ok(after.planets.filter((p) => p.cube && after.owner === 'b').length < 3, 'population was hit');
 });
 
-test('nobody armed: the battle ends without a winner', () => {
-  let s = game();
+test('nobody armed: the attacker has to leave, or loses the ships', () => {
+  for (const wayOut of [true, false]) {
+    let s = game();
+    const target = addSector(s, 1, 0, 'a');
+    player(s, 'a').blueprints.interceptor = [null, 'fission', 'ion-drive', null];
+    player(s, 'b').blueprints.interceptor = [null, 'fission', 'ion-drive', null];
+    addShip(s, 'a', 'interceptor', target);
+    const attacker = addShip(s, 'b', 'interceptor', target);
+    if (wayOut) addSector(s, 1, 1, 'b');
+    s = endRound(s);
+    const now = s.ships.find((x) => x.id === attacker.id);
+    assert.deepEqual(now && [now.q, now.r], wayOut ? [1, 1] : undefined);
+    assert.equal(sectorAt(s, target)!.owner, 'a');
+  }
+});
+
+test('missiles fire once, before anyone else', () => {
+  const s = game(5);
   const target = addSector(s, 1, 0);
-  player(s, 'a').blueprints.interceptor = [null, 'fission', 'ion-drive', null];
-  player(s, 'b').blueprints.interceptor = [null, 'fission', 'ion-drive', null];
-  addShip(s, 'a', 'interceptor', target);
-  addShip(s, 'b', 'interceptor', target);
+  player(s, 'a').blueprints.cruiser = ['plasma-torpedo', 'fission', 'neural', 'ion-drive', 'plating', 'laser'];
+  addShip(s, 'a', 'cruiser', target);
+  for (let i = 0; i < 3; i++) addShip(s, 'b', 'interceptor', target);
+  runCombatPhase(s);
+  const kinds = s.battles[0]!.events.map((e) => e.kind);
+  assert.equal(kinds[0], 'missiles');
+  assert.equal(kinds.indexOf('round'), 3, 'two missile dice first, though the interceptors are quicker');
+  const later = s.battles[0]!.events.slice(3).filter((e) => e.kind === 'shot' && e.damage === 2);
+  assert.equal(later.length, 0, 'and never again');
+});
+
+test('destroyed population still produces this round, then returns to the track', () => {
+  let s = game(3);
+  const h = home(s, 'b');
+  const b = player(s, 'b');
+  s.ships = s.ships.filter((x) => x.owner !== 'b');
+  addSector(s, -4, 0, 'b');
+  player(s, 'a').techs.push('neutron-bombs');
+  addShip(s, 'a', 'interceptor', h);
+  const science = b.storage.science + production(b, 'science');
   s = endRound(s);
-  assert.equal(s.battles[0]!.winner, null);
-  assert.equal(s.ships.filter((x) => x.q === 1 && x.r === 0).length, 2);
+  assert.equal(player(s, 'b').storage.science, science);
+  assert.equal(player(s, 'b').populationOnTrack.science, POPULATION_PER_TRACK);
+  assert.equal(player(s, 'b').graveyard, undefined);
+});
+
+test('every point of damage destroys a cube', () => {
+  const s = game(3);
+  const sec = addSector(s, 1, 0, 'b');
+  sec.planets = Array.from({ length: 4 }, () => ({ type: 'money' as const, advanced: false, cube: 'money' as const }));
+  player(s, 'a').blueprints.cruiser = ['disruptor', 'hypergrid', 'neural', 'quantum', 'ion-drive', null];
+  addShip(s, 'a', 'cruiser', sec);
+  let seed = 1;
+  // Hits on anything but a 1.
+  while (true) {
+    const t = structuredClone(s);
+    t.rngSeed = seed++;
+    runCombatPhase(t);
+    const left = t.sectors.find((x) => x.q === 1 && x.r === 0)!.planets.filter((p) => p.cube).length;
+    assert.ok(left === 0 || left === 4);
+    if (left === 0) break;
+  }
+});
+
+test('running away with every ship earns no reputation for showing up', () => {
+  for (let seed = 1; seed < 30; seed++) {
+    const s = game(seed);
+    player(s, 'a').orders = { target: 'smart', retreat: 'outgunned', claim: true };
+    const front = addSector(s, 1, 0);
+    addSector(s, 1, 1, 'a');
+    addShip(s, 'a', 'interceptor', front);
+    for (let i = 0; i < 2; i++) addShip(s, 'b', 'dreadnought', front);
+    runCombatPhase(s);
+    if (!s.battles[0]!.events.some((e) => e.kind === 'retreat')) continue;
+    assert.equal(s.battles[0]!.reputationDraws['a'], 0);
+    assert.equal(s.battles[0]!.reputationDraws['b'], 1);
+    return;
+  }
+  assert.fail('no retreat in 30 tries');
+});
+
+test('the Center Defense has a +2 computer and pins everything', () => {
+  const s = game();
+  assert.equal(NPC_STATS.gcds.computer, 2);
+  for (let i = 0; i < 5; i++) addShip(s, 'a', 'interceptor', { q: 0, r: 0 });
+  assert.equal(unpinnedCount(s, { q: 0, r: 0 }, 'a'), 0);
+});
+
+test('a Blink Drive crosses one edge without a wormhole per move', () => {
+  const s = game();
+  const h = home(s, 'a');
+  const wall = [false, false, false, false, false, false];
+  const one = addSector(s, h.q - 1, h.r);
+  one.wormholes = wall;
+  const ship = s.ships.find((x) => x.owner === 'a')!;
+  const go = (path: { q: number; r: number }[]): Move => ({ type: 'move', moves: [{ shipId: ship.id, path }] });
+  assert.match(refused(s, 'a', go([one])), /wormhole/);
+  player(s, 'a').ancientParts = ['blink-drive', 'fold-drive'];
+  player(s, 'a').blueprints.interceptor = ['blink-drive', 'fission', 'fission', null];
+  assert.ok(applyMove(s, 'a', go([{ q: one.q, r: one.r }])).ok);
+  assert.ok(reachableSectors(s, h, 'a', 1, true).some((x) => x.q === one.q && x.r === one.r));
+  // Longer legs: still only one blind jump.
+  player(s, 'a').blueprints.interceptor = ['blink-drive', 'fission', 'fission', 'fold-drive'];
+  s.ships = s.ships.filter((x) => x.owner !== 'gcds');
+  s.sectors[0]!.wormholes = wall;
+  assert.match(refused(s, 'a', go([{ q: one.q, r: one.r }, { q: 0, r: 0 }])), /wormhole/);
+  assert.equal(reachableSectors(s, h, 'a', 5, true).some((x) => x.q === 0 && x.r === 0), false);
+});
+
+test('a Pocket Star sits outside the slots, for good', () => {
+  let s = game();
+  player(s, 'a').ancientParts = ['pocket-star'];
+  assert.match(refused(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 3, part: 'pocket-star' }] }), /outside/);
+  assert.match(refused(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 4, part: 'plating' }] }), /slot/);
+  s = must(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 4, part: 'pocket-star' }] });
+  const st = blueprintStats('interceptor', player(s, 'a').blueprints.interceptor);
+  assert.equal(st.energy, 1 + 2);
+  assert.equal(st.initiative, 3 + 1);
+  s = must(s, 'b', { type: 'pass', reactions: false });
+  assert.match(refused(s, 'a', { type: 'upgrade', changes: [{ ship: 'interceptor', slot: 4, part: null }] }), /can't be replaced/);
+});
+
+test('every ship part does something, and every discovered part exists', () => {
+  for (const p of Object.values(PARTS)) assert.ok(p.cannon || p.missile || p.computer || p.shield || p.hull || p.move || p.energy > 0, p.id);
+  for (const d of Object.values(DISCOVERIES)) if (d.reward.kind === 'part') assert.ok(PARTS[d.reward.part]?.ancient, d.id);
 });
 
 test('runCombatPhase leaves peaceful sectors alone', () => {
@@ -266,7 +381,7 @@ test('games from step 3 are upgraded with ships and a market', () => {
   for (const k of ['ships', 'nextShipId', 'techMarket', 'techBag', 'reputationBag', 'battles']) delete old[k];
   for (const p of old.players as Record<string, unknown>[]) for (const k of ['techs', 'blueprints', 'reputation']) delete p[k];
   const up = upgradeState(old)!;
-  assert.equal(up.schemaVersion, 10);
+  assert.equal(up.schemaVersion, 11);
   assert.deepEqual(up.players[0]!.discoveries, []);
   assert.ok(up.techMarket.length > 0);
   assert.ok(up.ships.some((x) => x.owner === 'gcds'));

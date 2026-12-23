@@ -1,9 +1,9 @@
 import type { StructureKind } from './discovery.js';
-import type { SpeciesId } from './species.js';
+import type { LobbySpeciesId, SpeciesId } from './species.js';
 import type { Blueprints, NpcKind, ShipType } from './ships.js';
 
 /** Bumped when saved games can no longer be read by this version. */
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 export const MAX_PLAYERS = 4;
 export const MIN_PLAYERS = 2;
@@ -66,6 +66,14 @@ export interface Player {
   ancientParts: string[];
   /** Ambassadors received from other players: one VP each; each takes a reputation slot. */
   ambassadors: Ambassador[];
+  /** Which track each rare tech was put on. */
+  rareTracks?: Record<string, 'military' | 'grid' | 'nano'>;
+  /** Population destroyed this round: it returns to the tracks at the end of the round. */
+  graveyard?: Resources;
+  /** Relics still to be cashed in for 5 resources each. */
+  relics?: number;
+  /** Out of the game: bankrupt, or no ships and sectors left. */
+  eliminated?: boolean;
 }
 
 /**
@@ -124,6 +132,8 @@ export interface BattleShip {
 
 export type BattleEvent =
   | { kind: 'round'; n: number }
+  /** Missiles go first, once. */
+  | { kind: 'missiles' }
   /** Ships of `owner` pulled out to a neighbouring sector they control. */
   | { kind: 'retreat'; owner: string; ships: string[]; q: number; r: number }
   | {
@@ -187,6 +197,8 @@ export interface PendingExplore {
   tileId: string;
   /** Rotations that connect a wormhole to one of the explorer's sectors. Empty: must discard. */
   rotations: number[];
+  /** The other sector turned over, for species that pick one of two. */
+  other?: { tileId: string; rotations: number[] } | null;
 }
 
 export interface LogEntry {
@@ -199,7 +211,9 @@ export interface LogEntry {
  * players get a {@link PlayerView} with the secret parts removed.
  */
 export interface GameState {
-  schemaVersion: 10;
+  schemaVersion: 11;
+  /** Which numbers and tiles this game uses: 1 = started before the rules matched Second Dawn. */
+  edition: 1 | 2;
   id: string;
   /** Number of moves applied. Used for optimistic saving. */
   version: number;
@@ -218,6 +232,8 @@ export interface GameState {
   sectors: Sector[];
   /** An explored tile waiting for its explorer to place or discard it. */
   pending: PendingExplore | null;
+  /** Someone exploring more than once per action, between two sectors. */
+  exploring?: { playerId: string; left: number } | null;
   /** SECRET: face-down sector tiles per ring. */
   stacks: Record<Ring, string[]>;
   /** Discarded tiles per ring, face up; shuffled back in when a stack runs out. */
@@ -269,7 +285,7 @@ export interface InfluenceStep {
 
 export type Move =
   | { type: 'join'; name: string }
-  | { type: 'chooseSpecies'; species: SpeciesId }
+  | { type: 'chooseSpecies'; species: LobbySpeciesId }
   | { type: 'setDiplomacy'; on: boolean }
   | { type: 'addBot' }
   | { type: 'removeBot'; playerId: string }
@@ -281,11 +297,16 @@ export type Move =
   | { type: 'explore'; q: number; r: number }
   | { type: 'placeSector'; rotation: number; takeControl: boolean }
   | { type: 'discardSector' }
+  /** Look at the other sector turned over instead. */
+  | { type: 'swapSector' }
+  /** Stop exploring with activations left. */
+  | { type: 'endExplore' }
+  | { type: 'claimRelic'; resource: Resource }
   | { type: 'influence'; steps: InfluenceStep[] }
   | { type: 'colonize'; q: number; r: number; planet: number; cube: Resource }
   | { type: 'trade'; from: Resource; to: Resource; amount: number }
   | { type: 'abandonSector'; q: number; r: number }
-  | { type: 'research'; tech: string; /** A second tech, for species that research two at once. */ also?: string }
+  | { type: 'research'; tech: string; /** A second tech, for species that research two at once. */ also?: string; /** Where to put rare techs; missing: the longest track with room. */ tracks?: Record<string, 'military' | 'grid' | 'nano'> }
   | { type: 'upgrade'; changes: { ship: ShipType; slot: number; part: string | null }[] }
   | { type: 'build'; builds: { ship: ShipType | StructureKind; q: number; r: number }[] }
   | { type: 'resolveDiscovery'; index: number; keep: boolean }

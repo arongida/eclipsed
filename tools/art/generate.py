@@ -127,6 +127,17 @@ def ships() -> None:
             glow=[(0, 10), (0, 14), (5, 5), (5, 19)],
             lights=[(20, 12), (10, 5)],
         ),
+        # A squat fortress: a round core with four gun arms, no engines.
+        "starbase": dict(
+            polys=[
+                [(10, 2), (14, 2), (14, 22), (10, 22)],
+                [(2, 10), (22, 10), (22, 14), (2, 14)],
+                [(8, 5), (16, 5), (19, 8), (19, 16), (16, 19), (8, 19), (5, 16), (5, 8)],
+            ],
+            lines=[(8, 8, 16, 16), (8, 16, 16, 8)],
+            glow=[(12, 12), (11, 12)],
+            lights=[(12, 3), (12, 20), (3, 12), (20, 12)],
+        ),
         # Ancients: a crystalline star, clearly not a player ship.
         "ancient": dict(
             polys=[[

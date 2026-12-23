@@ -1,11 +1,11 @@
 import {
   PARTS,
   SHIP_CLASSES,
+  SHIP_TECH,
   SHIP_TYPES,
   SPECIES,
   SPECIES_IDS,
   STRUCTURES,
-  TECHS,
   TECH_CATEGORIES,
   TECH_DISCOUNT,
   TECH_TRACK_VP,
@@ -16,13 +16,21 @@ import {
   type CombatOrders,
   blueprintProblem,
   blueprintStats,
+  hullOf,
   techCost,
+  techDef,
+  techsOnTrack,
+  trackChoices,
+  trackOf,
+  type TechTrack,
+  type ShipStats,
   type Blueprints,
   type Move,
   type Player,
   type PlayerView,
   type ShipPart,
   type ShipType,
+  type LobbySpeciesId,
   type SpeciesId,
   type TechCategory,
 } from '@eclipsed/rules';
@@ -47,8 +55,9 @@ export const CATEGORY_STYLE: Record<TechCategory, { color: string; mark: string;
 /** How a tech is put to use, so nobody goes looking for a slot that doesn't exist. */
 export function techUse(id: string): string {
   if (PARTS[id]) return 'Fit it on your ships with Upgrade.';
-  if (Object.values(STRUCTURES).some((s) => s.tech === id)) return 'Use it with the Build action.';
-  if (id === 'quantum-grid') return 'Works at once: nothing to fit or switch on.';
+  if (Object.values(STRUCTURES).some((s) => s.tech === id) || Object.values(SHIP_TECH).includes(id)) return 'Use it with the Build action.';
+  if (id === 'relic-key') return 'Choose the resources in your panel.';
+  if (id === 'quantum-grid' || id === 'automation') return 'Works at once: nothing to fit or switch on.';
   if (id === 'xeno-archive') return 'The tile appears in your panel.';
   return 'Always on: nothing to fit or switch on.';
 }
@@ -56,15 +65,19 @@ export function techUse(id: string): string {
 /** What a part does, as a short role (for colour) and a few badges. */
 export function partRole(p: ShipPart): { role: string; badges: string[] } {
   const badges: string[] = [];
-  if (p.cannon) badges.push(`${p.cannon} dmg`);
+  const dice = p.dice && p.dice > 1 ? `${p.dice}×` : '';
+  if (p.cannon) badges.push(`${dice}${p.cannon} dmg`);
+  if (p.missile) badges.push(`${dice}${p.missile} missile`);
   if (p.computer) badges.push(`+${p.computer} hit`);
   if (p.shield) badges.push(`−${p.shield} shield`);
   if (p.hull) badges.push(`+${p.hull} hull`);
   if (p.move) badges.push(`move ${p.move}`);
   if (p.initiative) badges.push(`+${p.initiative} init`);
+  if (p.repair) badges.push(`mends ${p.repair}`);
+  if (p.jump) badges.push('no wormhole');
   if (p.energy > 0) badges.push(`+${p.energy} ⚡`);
   else if (p.energy < 0) badges.push(`${p.energy} ⚡`);
-  const role = p.cannon ? 'weapon' : p.computer ? 'computer' : p.shield ? 'shield' : p.hull ? 'hull' : p.move ? 'drive' : 'power';
+  const role = p.cannon || p.missile ? 'weapon' : p.computer ? 'computer' : p.shield ? 'shield' : p.hull ? 'hull' : p.move ? 'drive' : 'power';
   return { role, badges };
 }
 
@@ -101,6 +114,8 @@ export class ResearchDialog extends Dialog {
   private state: { v: PlayerView; me: Player; canResearch: boolean } | null = null;
   /** Techs picked so far, for species that research two at once. */
   private picked: string[] = [];
+  /** Where the picked rare techs go. */
+  private tracks: Record<string, TechTrack> = {};
 
   constructor(private send: (m: Move) => void) {
     super('research-dialog');
@@ -109,6 +124,7 @@ export class ResearchDialog extends Dialog {
   open(v: PlayerView, me: Player, canResearch: boolean) {
     this.state = { v, me, canResearch };
     this.picked = [];
+    this.tracks = {};
     this.render();
     this.show();
   }
@@ -117,15 +133,19 @@ export class ResearchDialog extends Dialog {
     const { v, me, canResearch } = this.state!;
     const limit = activationsFor(me, 'research');
     // Prices count the techs already picked in this action.
-    const owned = [...me.techs, ...this.picked];
-    const spent = this.picked.reduce((sum, id, i) => sum + techCost(id, [...me.techs, ...this.picked.slice(0, i)]), 0);
+    const holding = (picked: string[]) => ({ species: me.species, techs: [...me.techs, ...picked], rareTracks: { ...me.rareTracks, ...this.tracks } });
+    const after = holding(this.picked);
+    const priceOf = (id: string) => (this.picked.includes(id) ? techCost(id, holding(this.picked.slice(0, this.picked.indexOf(id))), this.tracks[id]) : techCost(id, after));
+    const spent = this.picked.reduce((sum, id) => sum + priceOf(id), 0);
+    // In older games rare techs have a fixed price and no track.
+    const freeRare = v.edition === 1;
     const cols = $('#research-cols', this.root);
     cols.replaceChildren();
     const counts = new Map<string, number>();
     for (const id of v.techMarket) counts.set(id, (counts.get(id) ?? 0) + 1);
     for (const cat of [...TECH_CATEGORIES, 'rare'] as const) {
       const style = CATEGORY_STYLE[cat];
-      const owned = me.techs.filter((id) => TECHS[id]?.category === cat);
+      const owned = cat === 'rare' ? [] : techsOnTrack(cat, me);
       const col = el('div', { className: 'tech-col' });
       col.style.setProperty('--cat', style.color);
       col.append(el('h3', {}, [el('span', { className: 'mark' }, [style.mark]), style.label]));
@@ -134,10 +154,10 @@ export class ResearchDialog extends Dialog {
       // discount the next tech gets, and the VP a long track is worth at the end.
       // Rare techs have no track: one of each, at a fixed price.
       const track = el('div', { className: cat === 'rare' ? 'track rare' : 'track' });
-      if (cat === 'rare') track.append(el('div', { className: 'note' }, ['One of each · fixed price · no track']));
+      if (cat === 'rare') track.append(el('div', { className: 'note' }, [freeRare ? 'One of each · fixed price · no track' : 'One of each · choose the track it goes on']));
       for (let i = 0; i < (cat === 'rare' ? 0 : TECH_TRACK_VP.length - 1); i++) {
         const filled = i < owned.length;
-        const slot = el('div', { className: `slot${filled ? ' filled' : ''}${i === owned.length ? ' next' : ''}`, title: filled ? TECHS[owned[i]!]!.name : `Next tech here costs ${TECH_DISCOUNT[Math.min(i, TECH_DISCOUNT.length - 1)]} less` });
+        const slot = el('div', { className: `slot${filled ? ' filled' : ''}${i === owned.length ? ' next' : ''}`, title: filled ? techDef(owned[i]!, me)!.name : `Next tech here costs ${TECH_DISCOUNT[Math.min(i, TECH_DISCOUNT.length - 1)]} less` });
         const off = TECH_DISCOUNT[Math.min(i, TECH_DISCOUNT.length - 1)] ?? 0;
         slot.append(filled ? style.mark : off ? `−${off}` : '·');
         const vp = TECH_TRACK_VP[i + 1] ?? 0;
@@ -146,13 +166,13 @@ export class ResearchDialog extends Dialog {
       }
       col.append(track);
 
-      const ids = [...new Set([...v.techMarket, ...me.techs])].filter((id) => TECHS[id]?.category === cat);
-      ids.sort((a, b) => Number(me.techs.includes(a)) - Number(me.techs.includes(b)) || techCost(a, me.techs) - techCost(b, me.techs));
+      const ids = [...new Set([...v.techMarket, ...me.techs])].filter((id) => techDef(id, me)?.category === cat);
+      ids.sort((a, b) => Number(me.techs.includes(a)) - Number(me.techs.includes(b)) || techCost(a, me) - techCost(b, me));
       for (const id of ids) {
-        const t = TECHS[id]!;
+        const t = techDef(id, me)!;
         const mine = me.techs.includes(id);
         const picked = this.picked.includes(id);
-        const cost = techCost(id, picked ? [...me.techs, ...this.picked.slice(0, this.picked.indexOf(id))] : owned);
+        const cost = priceOf(id);
         const left = counts.get(id) ?? 0;
         const affordable = picked || me.storage.science - spent >= cost;
         const price = el('div', { className: 'price' }, mine ? ['✓'] : [`${cost}`]);
@@ -165,16 +185,42 @@ export class ResearchDialog extends Dialog {
           el('div', { className: 'use' }, [techUse(id)]),
           pips,
         ]);
-        if (!mine && left > 0) {
+        const on = cat === 'rare' && mine ? trackOf(id, me) : null;
+        if (on) card.append(el('div', { className: 'use' }, [`On your ${CATEGORY_STYLE[on].label} track.`]));
+        if (!mine && left > 0 && cat === 'rare' && !freeRare && !picked) {
+          // One button per track it could go on, each with its own price.
+          const row = el('div', { className: 'tracks' });
+          const full = this.picked.length >= limit;
+          const options = trackChoices(id, after);
+          for (const track of options) {
+            const price = techCost(id, after, track);
+            const b = el('button', { type: 'button', title: `Put it on your ${CATEGORY_STYLE[track].label} track for ${price} science`, disabled: !canResearch || full || me.storage.science - spent < price }, [`${CATEGORY_STYLE[track].mark} ${price}`]);
+            b.style.background = CATEGORY_STYLE[track].color;
+            b.addEventListener('click', () => {
+              if (limit === 1) {
+                this.send({ type: 'research', tech: id, tracks: { [id]: track } });
+                this.close();
+                return;
+              }
+              this.tracks[id] = track;
+              this.picked = [...this.picked, id];
+              this.render();
+            });
+            row.append(b);
+          }
+          card.append(options.length ? row : el('div', { className: 'use' }, ['All your tracks are full.']));
+        } else if (!mine && left > 0) {
           const full = !picked && this.picked.length >= limit;
-          const label = picked ? 'Unpick' : !affordable ? `Need ${cost} science` : limit > 1 ? 'Pick' : 'Research';
-          const b = el('button', { type: 'button', textContent: label, disabled: !canResearch || !affordable || full });
+          const noRoom = !picked && !freeRare && trackChoices(id, after).length === 0;
+          const label = picked ? 'Unpick' : noRoom ? 'Track full' : !affordable ? `Need ${cost} science` : limit > 1 ? 'Pick' : 'Research';
+          const b = el('button', { type: 'button', textContent: label, disabled: !canResearch || !affordable || full || noRoom });
           b.addEventListener('click', () => {
             if (limit === 1) {
               this.send({ type: 'research', tech: id });
               this.close();
               return;
             }
+            if (picked) delete this.tracks[id];
             this.picked = picked ? this.picked.filter((x) => x !== id) : [...this.picked, id];
             this.render();
           });
@@ -194,7 +240,7 @@ export class ResearchDialog extends Dialog {
       const go = el('button', { type: 'button', textContent: this.picked.length ? `Research ${this.picked.length} for ${spent} science` : 'Pick up to 2 techs', disabled: this.picked.length === 0 });
       go.addEventListener('click', () => {
         const [tech, also] = this.picked;
-        this.send(also ? { type: 'research', tech: tech!, also } : { type: 'research', tech: tech! });
+        this.send({ type: 'research', tech: tech!, ...(also ? { also } : {}), tracks: this.tracks });
         this.close();
       });
       footer.append(go);
@@ -253,11 +299,15 @@ export class UpgradeDialog extends Dialog {
     const me = this.me!;
     const box = $('#upgrade-blueprints', this.root);
     box.replaceChildren();
-    for (const t of SHIP_TYPES) {
+    // A part that sits outside the slots, found but not placed yet.
+    const loose = me.ancientParts.some((id) => PARTS[id]?.external && !SHIP_TYPES.some((t) => this.draft![t].includes(id)));
+    const types = SHIP_TYPES.filter((t) => !SHIP_TECH[t] || me.techs.includes(SHIP_TECH[t]!));
+    for (const t of types) {
       const bp = this.draft![t];
-      const st = blueprintStats(t, bp);
-      const problem = blueprintProblem(t, bp, me.techs, me.ancientParts);
-      const supply = bp.reduce((a, id) => a + Math.max(0, PARTS[id ?? '']?.energy ?? 0), SHIP_CLASSES[t].baseEnergy);
+      const hull = hullOf(t, me);
+      const st = blueprintStats(t, bp, me);
+      const problem = blueprintProblem(t, bp, me.techs, me.ancientParts, me);
+      const supply = bp.reduce((a, id) => a + Math.max(0, PARTS[id ?? '']?.energy ?? 0), hull.energy);
       const use = supply - st.energy;
       const meter = el('div', { className: `energy${st.energy < 0 ? ' over' : ''}`, title: `${use} of ${supply} energy used` }, [
         el('div', { className: 'fill' }),
@@ -270,14 +320,16 @@ export class UpgradeDialog extends Dialog {
         stat('Hull', st.hull),
         stat('Hit', `+${st.computer}`),
         stat('Shield', `−${st.shield}`),
-        stat('Guns', st.cannons.length ? gunSummary(st.cannons) : '—'),
+        stat('Guns', gunSummary(st)),
       ]);
       const slots = el('div', { className: `slots n${bp.length}` });
-      bp.forEach((part, slot) => {
-        const changed = part !== this.original![t][slot];
+      const cells: (string | null)[] = loose && bp.length === hull.slots ? [...bp, null] : bp;
+      cells.forEach((part, slot) => {
+        const outside = slot >= hull.slots;
+        const changed = part !== (this.original![t][slot] ?? null);
         const sel = this.selected?.ship === t && this.selected.slot === slot;
         const p = part ? PARTS[part] : undefined;
-        const cell = p ? this.chip(p, `${changed ? ' changed' : ''}${sel ? ' selected' : ''}`) : el('div', { className: `part empty${changed ? ' changed' : ''}${sel ? ' selected' : ''}` }, ['empty']);
+        const cell = p ? this.chip(p, `${changed ? ' changed' : ''}${sel ? ' selected' : ''}`) : el('div', { className: `part empty${changed ? ' changed' : ''}${sel ? ' selected' : ''}` }, [outside ? 'outside' : 'empty']);
         cell.addEventListener('click', () => {
           this.selected = { ship: t, slot };
           this.render();
@@ -302,12 +354,14 @@ export class UpgradeDialog extends Dialog {
     const tray = $('#upgrade-tray', this.root);
     tray.replaceChildren();
     const sel = this.selected;
-    tray.append(el('div', { className: 'tray-title' }, [sel ? `Fit into ${SHIP_CLASSES[sel.ship].name} slot ${sel.slot + 1}:` : 'Pick a slot above.']));
-    const available = Object.values(PARTS).filter((p) => (p.ancient ? me.ancientParts.includes(p.id) : !p.tech || me.techs.includes(p.tech)));
+    const outside = !!sel && sel.slot >= hullOf(sel.ship, me).slots;
+    const fixed = outside && !!this.original![sel!.ship][sel!.slot];
+    tray.append(el('div', { className: 'tray-title' }, [fixed ? 'That part stays where it is.' : outside ? `Outside the ${SHIP_CLASSES[sel!.ship].name}'s slots, for good:` : sel ? `Fit into ${SHIP_CLASSES[sel.ship].name} slot ${sel.slot + 1}:` : 'Pick a slot above.']));
+    const available = Object.values(PARTS).filter((p) => !fixed && !!p.external === outside && !(sel?.ship === 'starbase' && p.move) && (p.ancient ? me.ancientParts.includes(p.id) : !p.tech || me.techs.includes(p.tech)));
     const parts = el('div', { className: 'tray' });
     const clear = el('div', { className: 'part empty clear' }, ['Remove part']);
     clear.addEventListener('click', () => this.fit(null));
-    parts.append(clear);
+    if (!fixed) parts.append(clear);
     for (const p of available) {
       const c = this.chip(p, p.ancient ? ' ancient' : '');
       c.addEventListener('click', () => this.fit(p.id));
@@ -318,7 +372,7 @@ export class UpgradeDialog extends Dialog {
     const placed = this.changes().filter((c) => c.part !== null).length;
     const limit = activationsFor(me, 'upgrade');
     const ancient = ancientPartsProblem(this.draft!, me.ancientParts);
-    const valid = SHIP_TYPES.every((t) => !blueprintProblem(t, this.draft![t], me.techs, me.ancientParts)) && !ancient;
+    const valid = SHIP_TYPES.every((t) => !blueprintProblem(t, this.draft![t], me.techs, me.ancientParts, me)) && !ancient;
     $('#upgrade-count', this.root).textContent = `${placed}/${limit} new part${limit === 1 ? '' : 's'}${me.passed ? ' (reaction)' : ''}`;
     $('#upgrade-count', this.root).classList.toggle('over', placed > limit);
     this.status(ancient ?? (placed > limit ? `Only ${limit} new part${limit === 1 ? '' : 's'} per ${me.passed ? 'reaction' : 'Upgrade'}.` : ''));
@@ -328,7 +382,9 @@ export class UpgradeDialog extends Dialog {
   private fit(part: string | null) {
     if (!this.selected) return;
     const { ship, slot } = this.selected;
-    this.draft![ship][slot] = part;
+    const bp = this.draft![ship];
+    if (part === null && slot >= hullOf(ship, this.me!).slots) bp.length = Math.min(bp.length, slot);
+    else bp[slot] = part;
     // Move on to the next empty slot in the same design, for quick fitting.
     const next = this.draft![ship].findIndex((p, i) => i > slot && p === null);
     if (part && next >= 0) this.selected = { ship, slot: next };
@@ -347,15 +403,18 @@ function stat(label: string, value: string | number): HTMLElement {
   return el('div', { className: 'stat' }, [el('small', {}, [label]), el('b', {}, [String(value)])]);
 }
 
-/** Cannons as dice: "2×1" for two 1-damage cannons, "1+2" when they differ. */
-function gunSummary(cannons: number[]): string {
-  const counts = new Map<number, number>();
-  for (const d of cannons) counts.set(d, (counts.get(d) ?? 0) + 1);
-  return [...counts].map(([d, n]) => (n > 1 ? `${n}×${d}` : `${d}`)).join('+');
+/** Weapons as dice: "2×1" for two 1-damage cannons, "1+2" when they differ, "▸2×2" for missiles. */
+export function gunSummary(st: Pick<ShipStats, 'cannons' | 'missiles'>): string {
+  const dice = (list: number[]) => {
+    const counts = new Map<number, number>();
+    for (const d of list) counts.set(d, (counts.get(d) ?? 0) + 1);
+    return [...counts].map(([d, n]) => (n > 1 ? `${n}×${d}` : `${d}`)).join('+');
+  };
+  return [st.missiles.length ? `▸${dice(st.missiles)}` : '', dice(st.cannons)].filter(Boolean).join(' ') || '—';
 }
 
 /** Colour and mark for each species, used in the lobby and next to player names. */
-export const SPECIES_STYLE: Record<SpeciesId, { color: string; mark: string }> = {
+const SPECIES_STYLE: Record<LobbySpeciesId, { color: string; mark: string }> = {
   terran: { color: '#8fb3ff', mark: '◎' },
   vael: { color: '#e8c547', mark: '◆' },
   hydrel: { color: '#5aa8e8', mark: '❖' },
@@ -364,6 +423,10 @@ export const SPECIES_STYLE: Record<SpeciesId, { color: string; mark: string }> =
   mechanon: { color: '#b7c0d2', mark: '⚙' },
   kharr: { color: '#e5605a', mark: '⚔' },
 };
+
+export function speciesStyle(id: SpeciesId): { color: string; mark: string } {
+  return SPECIES_STYLE[id.replace('classic-', '') as LobbySpeciesId];
+}
 
 /** Pick a species in the lobby. */
 export class SpeciesDialog extends Dialog {

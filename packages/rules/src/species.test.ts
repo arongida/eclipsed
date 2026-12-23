@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runCombatPhase } from './combat.js';
-import { upkeep } from './economy.js';
-import { activationsFor, applyMove, buildCost, createGame, tradeRate, upgradeState } from './game.js';
-import { hostileShipsAt, influenceTargets } from './map.js';
-import { SPECIES, SPECIES_IDS, type SpeciesId } from './species.js';
+import { reputationRoom, runCombatPhase, shipStats } from './combat.js';
+import { structureCost } from './discovery.js';
+import { production, upkeep } from './economy.js';
+import { activationsFor, applyMove, awardGuardedDiscoveries, buildCost, canAct, canExploreMore, createGame, scoreBreakdown, tradeRate, upgradeState } from './game.js';
+import { explorableZones, hostileShipsAt, influenceTargets, reachableSectors } from './map.js';
+import { SPECIES, SPECIES_IDS, type LobbySpeciesId } from './species.js';
+import { SHIP_TYPES, blueprintProblem } from './ships.js';
 import { TECHS } from './tech.js';
 import type { GameState, Move, Sector } from './types.js';
 
@@ -18,7 +20,7 @@ function refused(state: GameState, playerId: string, move: Move): string {
   assert.equal(r.ok, false, `${move.type} should have been refused`);
   return (r as { error: string }).error;
 }
-function game(a: SpeciesId = 'terran', b: SpeciesId = 'terran', seed = 42): GameState {
+function game(a: LobbySpeciesId = 'terran', b: LobbySpeciesId = 'terran', seed = 42): GameState {
   let s = createGame('g1', seed);
   s = must(s, 'a', { type: 'join', name: 'Áron' });
   s = must(s, 'b', { type: 'join', name: 'Bence' });
@@ -40,7 +42,7 @@ test('species are picked in the lobby, once each except Terrans', () => {
   s = must(s, 'b', { type: 'join', name: 'Bence' });
   s = must(s, 'a', { type: 'chooseSpecies', species: 'vael' });
   assert.match(refused(s, 'b', { type: 'chooseSpecies', species: 'vael' }), /taken/);
-  assert.match(refused(s, 'b', { type: 'chooseSpecies', species: 'zorg' as SpeciesId }), /Unknown/);
+  assert.match(refused(s, 'b', { type: 'chooseSpecies', species: 'zorg' as LobbySpeciesId }), /Unknown/);
   s = must(s, 'a', { type: 'chooseSpecies', species: 'terran' });
   s = must(s, 'b', { type: 'chooseSpecies', species: 'terran' });
   s = must(s, 'a', { type: 'start' });
@@ -56,67 +58,137 @@ test('every species has a name, traits and sensible numbers', () => {
   }
 });
 
-test('Vael: rich, trade 2:1, fewer discs (upkeep counts only their own)', () => {
+test('starting positions', () => {
+  const expected: Record<LobbySpeciesId, { storage: [number, number, number]; income: [number, number, number]; trade: number; upkeep: number; move: number }> = {
+    // money, science, materials
+    terran: { storage: [3, 3, 4], income: [3, 3, 3], trade: 2, upkeep: 0, move: 3 },
+    vael: { storage: [26, 2, 4], income: [3, 3, 2], trade: 3, upkeep: 1, move: 2 },
+    hydrel: { storage: [2, 6, 2], income: [3, 3, 2], trade: 3, upkeep: 0, move: 2 },
+    sylvan: { storage: [2, 3, 4], income: [2, 3, 3], trade: 3, upkeep: 0, move: 2 },
+    draco: { storage: [2, 4, 3], income: [3, 3, 2], trade: 3, upkeep: 0, move: 2 },
+    mechanon: { storage: [3, 3, 4], income: [3, 3, 2], trade: 3, upkeep: 0, move: 2 },
+    kharr: { storage: [3, 3, 4], income: [2, 3, 3], trade: 4, upkeep: 0, move: 2 },
+  };
+  for (const id of SPECIES_IDS) {
+    const s = game(id);
+    const a = player(s, 'a');
+    const e = expected[id];
+    assert.deepEqual([a.storage.money, a.storage.science, a.storage.materials], e.storage, id);
+    assert.deepEqual([production(a, 'money'), production(a, 'science'), production(a, 'materials')], e.income, id);
+    assert.equal(tradeRate(a), e.trade, id);
+    assert.equal(upkeep(a), e.upkeep, id);
+    assert.equal(activationsFor(a, 'move'), e.move, id);
+    const fleet = s.ships.filter((x) => x.owner === 'a').map((x) => x.type);
+    assert.deepEqual(fleet, [id === 'kharr' ? 'cruiser' : 'interceptor'], id);
+    for (const t of SHIP_TYPES) assert.equal(blueprintProblem(t, a.blueprints[t], a.techs, [], a), null, `${id} ${t}`);
+    // Homes face the center.
+    assert.ok(reachableSectors({ ...s, sectors: [...s.sectors, { ...home(s, 'a'), q: 1, r: 0, wormholes: [true, true, true, true, true, true] }] }, home(s, 'a'), 'a', 1).some((x) => x.q === 1 && x.r === 0), id);
+  }
+});
+
+test('Vael: 11 discs, 2 reputation tiles, and more energy in every ship', () => {
   const s = game('vael');
   const a = player(s, 'a');
-  assert.equal(a.storage.money, 14);
   assert.equal(a.discsOnTrack, 10, '11 discs, one on the home sector');
-  assert.equal(upkeep(a), upkeep(player(s, 'b')), 'one disc out costs the same for everyone');
-  assert.equal(tradeRate(a), 2);
-  const t = must(s, 'a', { type: 'trade', from: 'money', to: 'science', amount: 2 });
-  assert.equal(player(t, 'a').storage.money, 10);
+  assert.equal(a.reputation.length, 2);
+  assert.deepEqual([...a.techs].sort(), ['deflector', 'plasma', 'warp-drive']);
+  const bp = ['plasma', 'fission', 'warp-drive', null];
+  assert.match(blueprintProblem('interceptor', bp, a.techs)!, /energy/);
+  assert.equal(blueprintProblem('interceptor', bp, a.techs, [], a), null);
 });
 
 test('Hydrel: two techs in one Research action, the first discounting the second', () => {
   let s = game('hydrel');
   const a = player(s, 'a');
   assert.deepEqual(a.techs, ['advanced-labs']);
+  assert.ok(home(s, 'a').planets.some((p) => p.advanced && p.cube === 'science'), 'an advanced planet is settled');
   a.storage.science = 40;
-  const [x, y] = s.techMarket.filter((id, i, all) => all.indexOf(id) === i && id !== 'advanced-labs');
-  s = must(s, 'a', { type: 'research', tech: x!, also: y! });
-  assert.ok(player(s, 'a').techs.includes(x!) && player(s, 'a').techs.includes(y!));
+  s.techMarket.push('plasma', 'aegis');
+  s = must(s, 'a', { type: 'research', tech: 'plasma', also: 'aegis' });
+  assert.ok(player(s, 'a').techs.includes('plasma') && player(s, 'a').techs.includes('aegis'));
+  assert.equal(player(s, 'a').storage.science, 40 - 6 - 7);
   assert.equal(player(s, 'a').discsOnActions, 1, 'one action');
   // Terrans can't.
   const t = game('terran');
   player(t, 'a').storage.science = 40;
-  assert.match(refused(t, 'a', { type: 'research', tech: x!, also: y! }), /one tech/);
+  t.techMarket.push('plasma', 'aegis');
+  assert.match(refused(t, 'a', { type: 'research', tech: 'plasma', also: 'aegis' }), /one tech/);
 });
 
-test('Sylvan: 4 colony ships and advanced planets without the tech, trade 4:1', () => {
+test('Sylvan: explores two sectors per action, or stops after one', () => {
   let s = game('sylvan');
   assert.equal(player(s, 'a').colonyShips, 4);
-  const sec = addSector(s, home(s, 'a').q - 1, home(s, 'a').r, 'a');
-  s = must(s, 'a', { type: 'colonize', q: sec.q, r: sec.r, planet: 0, cube: 'money' });
-  assert.equal(player(s, 'a').colonyShips, 3);
-  assert.equal(tradeRate(player(s, 'a')), 4);
-  const t = game('terran');
-  const tsec = addSector(t, home(t, 'a').q - 1, home(t, 'a').r, 'a');
-  assert.match(refused(t, 'a', { type: 'colonize', q: tsec.q, r: tsec.r, planet: 0, cube: 'money' }), /Advanced/);
+  const place = () => {
+    const z = explorableZones(s, 'a')[0]!;
+    s = must(s, 'a', { type: 'explore', q: z.q, r: z.r });
+    s = must(s, 'a', { type: 'placeSector', rotation: s.pending!.rotations[0]!, takeControl: false });
+  };
+  place();
+  assert.equal(s.activeSeat, 0, 'still exploring');
+  assert.equal(canAct(s, 'a'), false);
+  assert.ok(canExploreMore(s, 'a'));
+  assert.match(refused(s, 'a', { type: 'pass' }), /explor/i);
+  const stop = must(s, 'a', { type: 'endExplore' });
+  assert.equal(stop.activeSeat, 1);
+  assert.equal(stop.exploring, null);
+  place();
+  assert.equal(s.activeSeat, 1, 'two and done');
+  assert.equal(player(s, 'a').discsOnActions, 1, 'one disc for both');
+  assert.match(refused(s, 'a', { type: 'endExplore' }), /turn/);
 });
 
-test('Mechanon: 3 parts per Upgrade, 3 builds, cheaper ships', () => {
+test('Sylvan: a VP per sector, and population that falls without a roll', () => {
+  const s = game('sylvan');
+  assert.equal(scoreBreakdown(s)['a']!.species, 1);
+  assert.equal(scoreBreakdown(s)['b']!.species, 0);
+  const h = home(s, 'a');
+  s.ships = [{ id: 'x', owner: 'b', type: 'interceptor', q: h.q, r: h.r }];
+  runCombatPhase(s);
+  assert.ok(h.planets.every((p) => !p.cube));
+});
+
+test('Mechanon: 3 parts per Upgrade, 3 builds, everything cheaper', () => {
   let s = game('mechanon');
   const a = player(s, 'a');
   assert.equal(activationsFor(a, 'build'), 3);
+  assert.equal(activationsFor(a, 'upgrade'), 3);
   assert.equal(activationsFor({ ...a, passed: true }, 'build'), 1, 'reactions still get one');
-  assert.equal(buildCost(a, 'interceptor'), 2);
+  assert.deepEqual(SHIP_TYPES.map((t) => buildCost(a, t)), [2, 4, 7, 2]);
+  assert.deepEqual([structureCost(a, 'orbital'), structureCost(a, 'monolith')], [3, 8]);
   a.storage.materials = 20;
   const h = home(s, 'a');
   s = must(s, 'a', { type: 'build', builds: [0, 1, 2].map(() => ({ ship: 'interceptor' as const, q: h.q, r: h.r })) });
-  assert.equal(s.ships.filter((x) => x.owner === 'a').length, 3);
+  assert.equal(s.ships.filter((x) => x.owner === 'a').length, 4);
+  assert.equal(player(s, 'a').storage.materials, 14);
 });
 
-test('Kharr: a Cruiser and Deflector from the start, and extra reputation', () => {
+test('Kharr: quick ships, and room for 5 reputation tiles', () => {
   const s = game('kharr');
-  assert.ok(s.ships.some((x) => x.owner === 'a' && x.type === 'cruiser'));
-  assert.deepEqual(player(s, 'a').techs, ['deflector']);
-  assert.equal(player(s, 'a').storage.science, 0);
-  // A fight they can't lose: draws 1 (fought) + 1 (bonus) + kills.
-  const target = addSector(s, home(s, 'a').q - 1, home(s, 'a').r);
-  s.ships.push({ id: 'x1', owner: 'ancient', type: null, q: target.q, r: target.r });
-  for (let i = 0; i < 4; i++) s.ships.push({ id: `k${i}`, owner: 'a', type: 'dreadnought', q: target.q, r: target.r });
-  runCombatPhase(s);
-  assert.equal(s.battles[0]!.reputationDraws['a'], 1 + 1 + 1);
+  const a = player(s, 'a');
+  assert.equal(shipStats(s, s.ships.find((x) => x.owner === 'a')!).initiative, 3);
+  assert.equal(shipStats(s, s.ships.find((x) => x.owner === 'a')!).shield, 1);
+  assert.equal(reputationRoom(a), 5);
+  assert.equal(reputationRoom({ ...a, ambassadors: [{ from: 'b', cube: 'money' }] }), 4);
+  // Terrans have a space of its own for the first ambassador.
+  const t = player(s, 'b');
+  assert.equal(reputationRoom({ ...t, ambassadors: [{ from: 'a', cube: 'money' }] }), 4);
+  assert.equal(reputationRoom({ ...t, ambassadors: [{ from: 'a', cube: 'money' }, { from: 'c', cube: 'money' }] }), 3);
+});
+
+test('Draco: turns over two sectors and picks one', () => {
+  let s = game('draco');
+  const z = explorableZones(s, 'a')[0]!;
+  const ring = Math.max(Math.abs(z.q), Math.abs(z.r), Math.abs(z.q + z.r)) as 1 | 2 | 3;
+  const [first, second] = s.stacks[ring];
+  s = must(s, 'a', { type: 'explore', q: z.q, r: z.r });
+  assert.equal(s.pending!.tileId, first);
+  assert.equal(s.pending!.other!.tileId, second);
+  s = must(s, 'a', { type: 'swapSector' });
+  assert.equal(s.pending!.tileId, second);
+  const placed = must(s, 'a', { type: 'placeSector', rotation: s.pending!.rotations[0]!, takeControl: false });
+  assert.deepEqual(placed.discards[ring], [first], 'the other one is discarded');
+  assert.equal(placed.sectors.at(-1)!.tileId, second);
+  assert.equal(must(s, 'a', { type: 'discardSector' }).discards[ring].length, 2);
 });
 
 test('Draco: Ancients are allies, not enemies', () => {
@@ -131,14 +203,17 @@ test('Draco: Ancients are allies, not enemies', () => {
   assert.equal(hostileShipsAt(s, sec, 'b').length, 2);
   assert.ok(influenceTargets(s, 'a').some((x) => x.q === sec.q && x.r === sec.r), 'can influence there');
   s = must(s, 'a', { type: 'influence', steps: [{ from: 'track', to: { q: sec.q, r: sec.r } }] });
-  // Everyone passes: no battle, and the discovery is theirs.
+  // Everyone passes: no battle, but the Ancients keep their discovery.
   s = must(s, 'b', { type: 'pass', reactions: false });
   s = must(s, 'a', { type: 'pass', reactions: false });
   assert.equal(s.battles.length, 0);
   assert.ok(s.ships.some((x) => x.id === 'x1'), 'the Ancient is still there');
+  assert.equal(player(s, 'a').discoveries.length, 0);
+  assert.equal(scoreBreakdown(s)['a']!.species, 1, 'a VP for the Ancient');
+  // Somebody else beats the Ancient: now it can be found.
+  s.ships = s.ships.filter((x) => x.id !== 'x1');
+  awardGuardedDiscoveries(s);
   assert.equal(player(s, 'a').discoveries[0]?.id, 'cache-money');
-  // Only 3 reputation slots.
-  assert.equal(SPECIES.draco.reputationSlots, 3);
 });
 
 test('games from step 6 load with everyone a Terran', () => {
@@ -146,8 +221,9 @@ test('games from step 6 load with everyone a Terran', () => {
   s.schemaVersion = 6;
   for (const p of s.players as Record<string, unknown>[]) delete p.species;
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 10);
-  assert.ok(up.players.every((p) => p.species === 'terran'));
+  assert.equal(up.schemaVersion, 11);
+  assert.equal(up.edition, 1);
+  assert.ok(up.players.every((p) => p.species === 'classic-terran'));
 });
 
 test('Draco ships move past and leave Ancients freely', () => {

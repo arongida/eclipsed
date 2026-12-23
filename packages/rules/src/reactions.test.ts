@@ -99,9 +99,9 @@ test('the action phase ends the moment the last player passes, even with reactio
 test('score breakdown adds up', () => {
   const s = game();
   player(s, 'a').reputation = [3, 2];
-  player(s, 'a').techs = ['plasma', 'disruptor', 'quantum', 'advanced-mining'];
+  player(s, 'a').techs = ['plasma', 'aegis', 'neural', 'advanced-mining'];
   const b = scoreBreakdown(s)['a']!;
-  assert.deepEqual(b, { sectors: 3, reputation: 5, techs: 1, discoveries: 0, monoliths: 0, diplomacy: 0, total: 9 });
+  assert.deepEqual(b, { sectors: 3, reputation: 5, techs: 1, discoveries: 0, monoliths: 0, diplomacy: 0, species: 0, total: 9 });
 });
 
 test('games from step 4 are upgraded with reactions on', () => {
@@ -109,6 +109,6 @@ test('games from step 4 are upgraded with reactions on', () => {
   s.schemaVersion = 4;
   for (const p of s.players as Record<string, unknown>[]) delete p.reactions;
   const up = upgradeState(s)!;
-  assert.equal(up.schemaVersion, 10);
+  assert.equal(up.schemaVersion, 11);
   assert.ok(up.players.every((p) => p.reactions));
 });

@@ -3,16 +3,17 @@ import {
   COLONY_SHIPS_PER_INFLUENCE,
   INFLUENCE_DISCS,
   POPULATION_PER_TRACK,
-  STARTING_STORAGE,
   production,
   upkeep,
   upkeepBalance,
   totalDiscs,
+  type Edition,
 } from './economy.js';
 import { HEX_DIRECTIONS, hexEquals, type Hex } from './hex.js';
-import { REPUTATION_TILES, runCombatPhase, shipStats } from './combat.js';
+import { REPUTATION_TILES, reputationRoom, runCombatPhase, shipStats } from './combat.js';
 import {
-  connectedNeighbors,
+  directionTo,
+  neighborsFor,
   explorableZones,
   friendly,
   wormholeConnected,
@@ -24,13 +25,13 @@ import {
   unpinnedCount,
   validRotations,
 } from './map.js';
-import { DISCOVERIES, DISCOVERY_VP, MONOLITH_VP, STRUCTURES, allDiscoveryTiles, type StructureKind } from './discovery.js';
+import { DISCOVERIES, DISCOVERY_VP, MONOLITH_VP, STRUCTURES, allDiscoveryTiles, structureCost, type StructureKind } from './discovery.js';
 import { shuffle } from './rng.js';
-import { SPECIES, SPECIES_IDS, isSpecies, speciesOf, type Activations, type SpeciesId } from './species.js';
+import { SPECIES, SPECIES_IDS, isSpecies, speciesOf, type Activations, type LobbySpeciesId } from './species.js';
 import { BOT_NAMES } from './bot.js';
-import { SHIP_CLASSES, SHIP_TYPES, STARTING_BLUEPRINTS, ancientPartsProblem, blueprintProblem, type Blueprints, type ShipType } from './ships.js';
-import { ADVANCED_PLANET_TECH, RARE_TECHS, TECHS, TECH_ROUND_DRAW, TECH_START_DRAW, allTechTiles, techCost, techVp } from './tech.js';
-import { RING_TILE_IDS, rotatedWormholes, tile } from './tiles.js';
+import { SHIP_CLASSES, SHIP_TECH, SHIP_TYPES, STARTING_BLUEPRINTS, ancientPartsProblem, blueprintProblem, hullOf, startingBlueprints, PARTS, type Blueprints, type ShipType } from './ships.js';
+import { ADVANCED_PLANET_TECH, CLASSIC_RARE_TECHS, allTechTiles, bestTrack, drawTechs, techCost, techDef, techVp, trackChoices, type TechTrack } from './tech.js';
+import { GUARDED_TILE_IDS, OUTER_SECTORS, RING_TILE_IDS, rotatedWormholes, tile } from './tiles.js';
 import {
   MAX_PLAYERS,
   MIN_PLAYERS,
@@ -56,6 +57,7 @@ const HOME_CORNERS: Record<number, number[]> = { 2: [0, 3], 3: [0, 2, 4], 4: [0,
 export function createGame(id: string, seed: number, now = new Date().toISOString()): GameState {
   return {
     schemaVersion: SCHEMA_VERSION,
+    edition: 2,
     id,
     version: 0,
     createdAt: now,
@@ -118,7 +120,7 @@ export function upgradeState(saved: unknown): GameState | null {
     for (const p of g.players) Object.assign(p, { discoveries: [], ancientParts: [] });
     for (const sec of g.sectors) Object.assign(sec, { discovery: false, structures: [] });
     g.discoveryTiles = {};
-    const bag = shuffle(allDiscoveryTiles(), g.rngSeed);
+    const bag = shuffle(allDiscoveryTiles(1), g.rngSeed);
     g.discoveryBag = g.status === 'lobby' ? [] : bag.items;
     g.rngSeed = bag.seed;
   }
@@ -135,7 +137,7 @@ export function upgradeState(saved: unknown): GameState | null {
     for (const p of g.players) p.ambassadors = [];
     Object.assign(g, { diplomacy: g.status === 'lobby' ? null : false, proposals: [], traitor: null });
     if (g.status !== 'lobby') {
-      const bag = shuffle([...g.techBag, ...RARE_TECHS], g.rngSeed);
+      const bag = shuffle([...g.techBag, ...CLASSIC_RARE_TECHS], g.rngSeed);
       g.techBag = bag.items;
       g.rngSeed = bag.seed;
     }
@@ -147,11 +149,22 @@ export function upgradeState(saved: unknown): GameState | null {
   if (s?.schemaVersion === 9) {
     // v10 repairs Quantum Grids learned from an Ancient Library: their 2 discs never arrived.
     const g = s as unknown as GameState;
-    g.schemaVersion = 10;
+    (g as { schemaVersion: number }).schemaVersion = 10;
     for (const p of g.players) {
       if (!p.techs.includes('quantum-grid')) continue;
       const inUse = p.discsOnActions + g.sectors.filter((x) => x.owner === p.id).length;
       p.discsOnTrack = Math.max(p.discsOnTrack, totalDiscs(p) - inUse);
+    }
+  }
+  if (s?.schemaVersion === 10) {
+    // v11 matched the numbers to Second Dawn. A running game finishes with the ones it
+    // started with; a game still in the lobby gets the new ones.
+    const g = s as unknown as GameState;
+    g.schemaVersion = 11;
+    g.edition = g.status === 'lobby' ? 2 : 1;
+    for (const p of g.players) {
+      p.blueprints.starbase = [...STARTING_BLUEPRINTS.starbase];
+      if (g.edition === 1) p.species = `classic-${p.species as LobbySpeciesId}`;
     }
     return g;
   }
@@ -182,7 +195,7 @@ export function activePlayer(state: Pick<GameState, 'players' | 'activeSeat' | '
 }
 
 /** VP from sectors, reputation and tech tracks. In a view, others' hidden reputation counts as 0. */
-export function scores(state: Pick<GameState, 'players' | 'sectors'> & Partial<Pick<GameState, 'traitor'>>): Record<string, number> {
+export function scores(state: Pick<GameState, 'players' | 'sectors'> & Partial<Pick<GameState, 'traitor' | 'ships'>>): Record<string, number> {
   const b = scoreBreakdown(state);
   return Object.fromEntries(Object.entries(b).map(([id, x]) => [id, x.total]));
 }
@@ -197,9 +210,14 @@ export function monolithVp(state: Pick<GameState, 'sectors'>, playerId: string):
 }
 
 /** True when it is this player's turn and they can take an action right now. */
-export function canAct(state: Pick<GameState, 'players' | 'activeSeat' | 'status' | 'phase' | 'pending'>, playerId: string): boolean {
+export function canAct(state: Pick<GameState, 'players' | 'activeSeat' | 'status' | 'phase' | 'pending' | 'exploring'>, playerId: string): boolean {
   const p = activePlayer(state);
-  return !!p && p.id === playerId && !p.passed && !state.pending;
+  return !!p && p.id === playerId && !p.passed && !state.pending && !state.exploring;
+}
+
+/** True when this player has another sector to explore in the same action, or can stop there. */
+export function canExploreMore(state: Pick<GameState, 'players' | 'activeSeat' | 'status' | 'phase' | 'pending' | 'exploring'>, playerId: string): boolean {
+  return activePlayer(state)?.id === playerId && !state.pending && state.exploring?.playerId === playerId;
 }
 
 /** True when it is this player's reaction turn: they have passed, but may still Upgrade, Build or Move once. */
@@ -217,22 +235,27 @@ export interface ScoreLine {
   monoliths: number;
   /** +1 per ambassador received, −2 for the traitor. */
   diplomacy: number;
+  /** From the species: per sector, or per Ancient left. */
+  species: number;
   total: number;
 }
 
 export const AMBASSADOR_VP = 1;
 export const TRAITOR_VP = -2;
 
-export function scoreBreakdown(state: Pick<GameState, 'players' | 'sectors'> & Partial<Pick<GameState, 'traitor'>>): Record<string, ScoreLine> {
+export function scoreBreakdown(state: Pick<GameState, 'players' | 'sectors'> & Partial<Pick<GameState, 'traitor' | 'ships'>>): Record<string, ScoreLine> {
   const out: Record<string, ScoreLine> = {};
   for (const p of state.players) {
     const sectors = state.sectors.filter((x) => x.owner === p.id).reduce((a, x) => a + x.vp, 0);
     const reputation = (p.reputation ?? []).reduce((a, b) => a + b, 0);
-    const techs = techVp(p.techs ?? []);
+    const techs = techVp(p);
     const discoveries = discoveryVp(p);
     const monoliths = monolithVp(state, p.id);
     const diplomacy = (p.ambassadors ?? []).length * AMBASSADOR_VP + (state.traitor === p.id ? TRAITOR_VP : 0);
-    out[p.id] = { sectors, reputation, techs, discoveries, monoliths, diplomacy, total: sectors + reputation + techs + discoveries + monoliths + diplomacy };
+    const sp = speciesOf(p);
+    const ancients = (state.ships ?? []).filter((x) => x.owner === 'ancient').length;
+    const species = sp.vpPerSector * state.sectors.filter((x) => x.owner === p.id).length + sp.vpPerAncient * ancients;
+    out[p.id] = { sectors, reputation, techs, discoveries, monoliths, diplomacy, species, total: sectors + reputation + techs + discoveries + monoliths + diplomacy + species };
   }
   return out;
 }
@@ -278,6 +301,12 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
       return placeSector(s, playerId, move.rotation, move.takeControl);
     case 'discardSector':
       return discardSector(s, playerId);
+    case 'swapSector':
+      return swapSector(s, playerId);
+    case 'endExplore':
+      return endExplore(s, playerId);
+    case 'claimRelic':
+      return claimRelic(s, playerId, move.resource);
     case 'influence':
       return influence(s, playerId, move.steps);
     case 'colonize':
@@ -287,7 +316,7 @@ function reduce(s: GameState, playerId: string, move: Move): string | null {
     case 'abandonSector':
       return abandonSector(s, playerId, { q: move.q, r: move.r });
     case 'research':
-      return research(s, playerId, move.tech, move.also);
+      return research(s, playerId, move.tech, move.also, move.tracks);
     case 'upgrade':
       return upgrade(s, playerId, move.changes);
     case 'build':
@@ -321,7 +350,7 @@ function join(s: GameState, playerId: string, rawName: string): string | null {
     passed: false,
     reactions: true,
     species: 'terran',
-    storage: { ...STARTING_STORAGE },
+    storage: { ...speciesOf(undefined).storage },
     populationOnTrack: { money: POPULATION_PER_TRACK, science: POPULATION_PER_TRACK, materials: POPULATION_PER_TRACK },
     discsOnTrack: INFLUENCE_DISCS,
     discsOnActions: 0,
@@ -391,7 +420,7 @@ function setAutopilot(s: GameState, playerId: string, on: boolean): string | nul
 }
 
 /** Pick a species in the lobby. Each one once per game, except the Terran Union. */
-function chooseSpecies(s: GameState, playerId: string, species: SpeciesId): string | null {
+function chooseSpecies(s: GameState, playerId: string, species: LobbySpeciesId): string | null {
   if (s.status !== 'lobby') return 'Species are chosen in the lobby.';
   const me = findPlayer(s, playerId);
   if (!me) return 'Join the game first.';
@@ -409,17 +438,23 @@ function setUpSpecies(s: GameState, p: Player, home: Sector): void {
   p.discsOnTrack = sp.discs;
   p.colonyShips = sp.colonyShips;
   p.techs = [...sp.startTechs];
-  // Starting techs come out of the bag so the copies stay limited.
-  for (const id of sp.startTechs) {
-    const i = s.techBag.indexOf(id);
-    if (i >= 0) s.techBag.splice(i, 1);
-  }
+  p.blueprints = startingBlueprints(p);
   for (const ship of sp.startShips) addShip(s, p.id, ship, home);
+  p.reputation = s.reputationBag.splice(0, sp.startReputation).sort((a, b) => b - a);
 }
 
+/** Techs that make an action do more. */
+const EXTRA_ACTIVATIONS: Partial<Record<keyof Activations, [tech: string, extra: number]>> = {
+  build: ['nanoforge', 1],
+  move: ['jump-logistics', 1],
+  upgrade: ['microfab', 2],
+};
+
 /** How many activations an action gives this player (a reaction always gives one). */
-export function activationsFor(p: Pick<Player, 'passed'> & Partial<Pick<Player, 'species'>>, kind: keyof Activations): number {
-  return p.passed ? 1 : speciesOf(p).activations[kind];
+export function activationsFor(p: Pick<Player, 'passed'> & Partial<Pick<Player, 'species' | 'techs'>>, kind: keyof Activations): number {
+  if (p.passed) return 1;
+  const extra = EXTRA_ACTIVATIONS[kind];
+  return speciesOf(p).activations[kind] + (extra && p.techs?.includes(extra[0]) ? extra[1] : 0);
 }
 
 export function tradeRate(p: Partial<Pick<Player, 'species'>>): number {
@@ -455,13 +490,22 @@ function spawnGuards(s: GameState, sector: Sector): void {
 
 /** Tech market, reputation bag and the Galactic Center's defenders. */
 function setUpWarfare(s: GameState, fresh: boolean): void {
-  const tech = shuffle(allTechTiles(), s.rngSeed);
-  const n = TECH_START_DRAW[s.players.length] ?? 10;
-  s.techMarket = tech.items.slice(0, n).sort();
-  s.techBag = tech.items.slice(n);
+  const edition: Edition = fresh ? s.edition : 1;
+  const tech = shuffle(allTechTiles(edition), s.rngSeed);
+  // Starting techs come out of the bag, so the copies stay limited.
+  const bag = [...tech.items];
+  if (fresh) {
+    for (const id of s.players.flatMap((p) => speciesOf(p).startTechs)) {
+      const i = bag.indexOf(id);
+      if (i >= 0) bag.splice(i, 1);
+    }
+  }
+  const first = drawTechs(bag, s.players.length, 'start', edition);
+  s.techMarket = first.drawn.sort();
+  s.techBag = first.bag;
   const rep = shuffle(REPUTATION_TILES, tech.seed);
   s.reputationBag = rep.items;
-  const disc = shuffle(allDiscoveryTiles(), rep.seed);
+  const disc = shuffle(allDiscoveryTiles(edition), rep.seed);
   s.discoveryBag = disc.items;
   s.rngSeed = disc.seed;
   const center = s.sectors.find((x) => x.kind === 'center');
@@ -473,18 +517,21 @@ function start(s: GameState, playerId: string): string | null {
   if (s.hostId !== playerId) return 'Only the host can start the game.';
   if (s.players.length < MIN_PLAYERS) return `Need at least ${MIN_PLAYERS} players.`;
 
-  s.sectors = [newSector('center', { q: 0, r: 0 }, 0, 'center')];
+  s.sectors = [newSector('core', { q: 0, r: 0 }, 0, 'center')];
   const corners = HOME_CORNERS[s.players.length] ?? HOME_CORNERS[4]!;
+  // Homes face the Galactic Center: turning the tile by its direction does that.
+  const zone = (corner: number) => ({ q: HEX_DIRECTIONS[corner]!.q * 2, r: HEX_DIRECTIONS[corner]!.r * 2 });
   s.players.forEach((p, i) => {
-    const dir = HEX_DIRECTIONS[corners[i] ?? i] as Hex;
-    const home = newSector('home', { q: dir.q * 2, r: dir.r * 2 }, 0, 'home');
+    const sp = speciesOf(p);
+    const corner = corners[i] ?? i;
+    const home = newSector(sp.homeTile, zone(corner), corner, 'home');
     home.owner = p.id;
+    p.populationOnTrack = { money: POPULATION_PER_TRACK, science: POPULATION_PER_TRACK, materials: POPULATION_PER_TRACK };
     // The home sector starts settled: one cube on each basic planet.
     for (const planet of home.planets) {
-      if (!planet.advanced && planet.type !== 'wild' && planet.type !== 'orbital') {
-        planet.cube = planet.type;
-        p.populationOnTrack[planet.type] -= 1;
-      }
+      if (planet.type === 'wild' || planet.type === 'orbital' || (planet.advanced && planet.type !== sp.startAdvanced)) continue;
+      planet.cube = planet.type;
+      p.populationOnTrack[planet.type] -= 1;
     }
     s.sectors.push(home);
   });
@@ -492,22 +539,29 @@ function start(s: GameState, playerId: string): string | null {
   let seed = s.rngSeed;
   for (const ring of [1, 2, 3] as Ring[]) {
     const shuffled = shuffle(RING_TILE_IDS[ring], seed);
-    s.stacks[ring] = shuffled.items;
+    // Only some of the outer sectors are in play: the galaxy runs out.
+    s.stacks[ring] = ring === 3 ? shuffled.items.slice(0, OUTER_SECTORS[s.players.length]) : shuffled.items;
     seed = shuffled.seed;
   }
-  s.rngSeed = seed;
+  // Starting zones nobody uses hold Guardians.
+  const guarded = shuffle(GUARDED_TILE_IDS, seed);
+  s.rngSeed = guarded.seed;
+  const free = [0, 1, 2, 3, 4, 5].filter((c) => !corners.includes(c));
+  const watched = guarded.items.slice(0, free.length).map((id, i) => newSector(id, zone(free[i]!), free[i]!, 'sector'));
+  s.sectors.push(...watched);
   setUpWarfare(s, true);
+  for (const sec of watched) spawnGuards(s, sec);
   s.players.forEach((p) => {
     const home = s.sectors.find((x) => x.kind === 'home' && x.owner === p.id)!;
     setUpSpecies(s, p, home);
     p.discsOnTrack -= 1;
   });
-  // The Galactic Center hides a discovery under its defenses.
-  const center = s.sectors[0]!;
-  const prize = s.discoveryBag.shift();
-  if (prize) {
-    center.discovery = true;
-    s.discoveryTiles['0,0'] = prize;
+  // The Galactic Center and the guarded zones each hide a discovery.
+  for (const sec of [s.sectors[0]!, ...watched]) {
+    const prize = s.discoveryBag.shift();
+    if (!prize) continue;
+    sec.discovery = true;
+    s.discoveryTiles[`${sec.q},${sec.r}`] = prize;
   }
   // Diplomacy needs at least 3 players; by default it is on with 4, as in the board game.
   s.diplomacy = s.players.length >= 3 && (s.diplomacy ?? s.players.length >= 4);
@@ -530,7 +584,7 @@ function findPlayer(s: GameState, playerId: string): Player | undefined {
 }
 
 /** Checks that `playerId` may start an action now. */
-function requireAction(s: GameState, playerId: string, allowReaction = false): Player | string {
+function requireAction(s: GameState, playerId: string, allowReaction = false, exploring = false): Player | string {
   if (s.status !== 'playing') return 'The game is not running.';
   const me = findPlayer(s, playerId);
   if (!me) return 'You are not in this game.';
@@ -539,6 +593,7 @@ function requireAction(s: GameState, playerId: string, allowReaction = false): P
     return s.pending.playerId === playerId ? 'Place or discard your explored sector first.' : 'It is not your turn.';
   }
   if (me.seat !== s.activeSeat) return 'It is not your turn.';
+  if (s.exploring && !exploring) return 'Explore another sector, or finish exploring, first.';
   if (me.passed && !allowReaction) return 'You have passed: only Upgrade, Build or Move (one each) are allowed as reactions.';
   return me;
 }
@@ -570,31 +625,78 @@ function releaseSector(sector: Sector, owner: Player): void {
 // ---- Actions -----------------------------------------------------------------------
 
 function explore(s: GameState, playerId: string, zone: Hex): string | null {
-  const me = requireAction(s, playerId);
+  const me = requireAction(s, playerId, false, true);
   if (typeof me === 'string') return me;
   if (!explorableZones(s, playerId).some((z) => hexEquals(z, zone))) {
     return 'You can only explore an empty zone that a wormhole of one of your sectors points to.';
   }
   const ring = ringOf(zone);
   if (s.stacks[ring].length === 0 && s.discards[ring].length === 0) return `There are no ring ${roman(ring)} sectors left.`;
-  const err = spendActionDisc(me);
-  if (err) return err;
+  if (s.exploring) {
+    // Another sector in the same action: no disc needed.
+    s.exploring.left -= 1;
+  } else {
+    const err = spendActionDisc(me);
+    if (err) return err;
+    const extra = activationsFor(me, 'explore') - 1;
+    s.exploring = extra > 0 ? { playerId, left: extra } : null;
+  }
 
+  const drawn: { tileId: string; rotations: number[] }[] = [];
+  for (let i = 0; i < speciesOf(me).exploreChoices; i++) {
+    const tileId = drawSector(s, ring);
+    if (tileId) drawn.push({ tileId, rotations: validRotations(s, playerId, zone, tileId) });
+  }
+  const fits = drawn.filter((d) => d.rotations.length > 0);
+  for (const d of drawn) if (d.rotations.length === 0) s.discards[ring].push(d.tileId);
+  if (fits.length === 0) {
+    s.log.push({ round: s.round, text: `${me.name} explored a ring ${roman(ring)} sector that could not connect, and discarded it.` });
+    afterExplore(s, me);
+    return null;
+  }
+  s.pending = { playerId, q: zone.q, r: zone.r, ring, ...fits[0]!, other: fits[1] ?? null };
+  return null;
+}
+
+/** The top of a ring's stack, shuffling its discards back in when it runs out. */
+function drawSector(s: GameState, ring: Ring): string | undefined {
   if (s.stacks[ring].length === 0) {
     const reshuffled = shuffle(s.discards[ring], s.rngSeed);
     s.stacks[ring] = reshuffled.items;
     s.rngSeed = reshuffled.seed;
     s.discards[ring] = [];
   }
-  const tileId = s.stacks[ring].shift() as string;
-  const rotations = validRotations(s, playerId, zone, tileId);
-  if (rotations.length === 0) {
-    s.discards[ring].push(tileId);
-    s.log.push({ round: s.round, text: `${me.name} explored a ring ${roman(ring)} sector that could not connect, and discarded it.` });
-    advanceTurn(s);
-    return null;
-  }
-  s.pending = { playerId, q: zone.q, r: zone.r, ring, tileId, rotations };
+  return s.stacks[ring].shift();
+}
+
+/** Zones this player could explore right now: reachable, with sectors left for their ring. */
+export function exploreTargets(s: Pick<GameState, 'sectors' | 'ships' | 'players' | 'discards'> & { stacks?: GameState['stacks']; stackCounts?: Record<Ring, number> }, playerId: string): Hex[] {
+  const left = (ring: Ring) => (s.stacks ? s.stacks[ring].length : (s.stackCounts?.[ring] ?? 0)) + s.discards[ring].length;
+  return explorableZones(s, playerId).filter((z) => left(ringOf(z)) > 0);
+}
+
+/** One sector dealt with: go on exploring if the action has more to give, else the turn is over. */
+function afterExplore(s: GameState, me: Player): void {
+  if (s.exploring && s.exploring.left > 0 && exploreTargets(s, me.id).length > 0) return;
+  s.exploring = null;
+  advanceTurn(s);
+}
+
+function endExplore(s: GameState, playerId: string): string | null {
+  const me = requireAction(s, playerId, false, true);
+  if (typeof me === 'string') return me;
+  if (!s.exploring) return 'You are not exploring.';
+  s.exploring = null;
+  advanceTurn(s);
+  return null;
+}
+
+function swapSector(s: GameState, playerId: string): string | null {
+  const ctx = requirePending(s, playerId);
+  if (!ctx?.pending.other) return 'There is no other sector to look at.';
+  const { pending } = ctx;
+  const { tileId, rotations } = pending;
+  Object.assign(pending, pending.other, { other: { tileId, rotations } });
   return null;
 }
 
@@ -612,6 +714,7 @@ function placeSector(s: GameState, playerId: string, rotation: number, takeContr
   s.sectors.push(sector);
   spawnGuards(s, sector);
   s.pending = null;
+  if (pending.other) s.discards[pending.ring].push(pending.other.tileId);
   // Guards that would fight the explorer; allied Ancients let them straight in.
   const guards = tile(sector.tileId).guards.filter((g) => !friendly(s, playerId, g)).length;
   const allies = tile(sector.tileId).guards.length - guards;
@@ -624,7 +727,8 @@ function placeSector(s: GameState, playerId: string, rotation: number, takeContr
       sector.discovery = true;
       s.discoveryTiles[`${sector.q},${sector.r}`] = found;
       // Unguarded: the explorer takes it now. Guarded: it waits for whoever beats the guards.
-      if (guards === 0) {
+      // Ancients keep theirs even from their allies.
+      if (guards === 0 && (allies === 0 || s.edition === 1)) {
         takeDiscovery(s, me, sector);
         text += ', found a discovery';
       } else {
@@ -638,7 +742,7 @@ function placeSector(s: GameState, playerId: string, rotation: number, takeContr
     text += ' and took control of it';
   }
   s.log.push({ round: s.round, text: `${text}.` });
-  advanceTurn(s);
+  afterExplore(s, me);
   return null;
 }
 
@@ -646,9 +750,10 @@ function discardSector(s: GameState, playerId: string): string | null {
   const ctx = requirePending(s, playerId);
   if (!ctx) return 'You have no explored sector to discard.';
   s.discards[ctx.pending.ring].push(ctx.pending.tileId);
+  if (ctx.pending.other) s.discards[ctx.pending.ring].push(ctx.pending.other.tileId);
   s.pending = null;
   s.log.push({ round: s.round, text: `${ctx.me.name} explored ring ${roman(ctx.pending.ring)} and discarded the sector.` });
-  advanceTurn(s);
+  afterExplore(s, ctx.me);
   return null;
 }
 
@@ -725,7 +830,7 @@ function colonize(s: GameState, playerId: string, at: Hex, planetIndex: number, 
   } else {
     if (planet.advanced && !speciesOf(me).advancedWithoutTech && !me.techs.includes('metasynthesis')) {
       const needed = ADVANCED_PLANET_TECH[planet.type === 'wild' ? cube : planet.type];
-      if (!me.techs.includes(needed)) return `Advanced planets need ${TECHS[needed]?.name ?? 'a tech'} first.`;
+      if (!me.techs.includes(needed)) return `Advanced planets need ${techDef(needed, me)?.name ?? 'a tech'} first.`;
     }
     if (planet.type !== 'wild' && planet.type !== cube) return `That is a ${planet.type} planet.`;
   }
@@ -737,7 +842,7 @@ function colonize(s: GameState, playerId: string, at: Hex, planetIndex: number, 
   return null;
 }
 
-/** Trade at 3:1, any time during the game. */
+/** Trade at your species' rate, any time during the game. */
 function trade(s: GameState, playerId: string, from: Resource, to: Resource, amount: number): string | null {
   if (s.status !== 'playing') return 'The game is not running.';
   const me = findPlayer(s, playerId);
@@ -769,31 +874,38 @@ function abandonSector(s: GameState, playerId: string, at: Hex): string | null {
 }
 
 /** Research one tech from the market, paying science (cheaper for each tech you own in its category). */
-function research(s: GameState, playerId: string, techId: string, also?: string): string | null {
+function research(s: GameState, playerId: string, techId: string, also?: string, tracks: Record<string, TechTrack> = {}): string | null {
   const me = requireAction(s, playerId);
   if (typeof me === 'string') return me;
   const ids = also ? [techId, also] : [techId];
   if (ids.length > activationsFor(me, 'research')) return 'Research takes one tech.';
   // Bought one after the other: the first one already makes the second cheaper.
-  const owned = [...me.techs];
+  const after = { species: me.species, techs: [...me.techs], rareTracks: { ...me.rareTracks } };
   const market = [...s.techMarket];
   let total = 0;
   const bought: string[] = [];
   for (const id of ids) {
-    const t = TECHS[id];
+    const t = techDef(id, me);
     if (!t || !market.includes(id)) return 'That tech is not in the market.';
-    if (owned.includes(id)) return `You already have ${t.name}.`;
-    const cost = techCost(id, owned);
+    if (after.techs.includes(id)) return `You already have ${t.name}.`;
+    const choices = trackChoices(id, after);
+    if (choices.length === 0 && s.edition !== 1) return t.category === 'rare' ? 'All your tech tracks are full.' : 'That tech track is full.';
+    const wanted = tracks?.[id];
+    if (t.category === 'rare' && wanted && !choices.includes(wanted)) return `${t.name} can't go on that track.`;
+    const track = t.category === 'rare' ? (wanted ?? bestTrack(id, after) ?? undefined) : undefined;
+    const cost = techCost(id, after, track);
     total += cost;
     if (me.storage.science < total) return ids.length > 1 ? `Those cost ${total} science together.` : `${t.name} costs ${cost} science.`;
-    owned.push(id);
+    after.techs.push(id);
+    if (track) after.rareTracks[id] = track;
     market.splice(market.indexOf(id), 1);
     bought.push(`${t.name} for ${cost}`);
   }
   const err = spendActionDisc(me);
   if (err) return err;
   me.storage.science -= total;
-  me.techs = owned;
+  me.techs = after.techs;
+  me.rareTracks = after.rareTracks;
   s.techMarket = market;
   s.log.push({ round: s.round, text: `${me.name} researched ${bought.join(' and ')} science.` });
   for (const id of ids) applyInstantTech(s, me, id);
@@ -813,11 +925,14 @@ function upgrade(s: GameState, playerId: string, changes: { ship: ShipType; slot
   for (const c of changes) {
     if (!SHIP_TYPES.includes(c.ship)) return 'Unknown ship type.';
     const bp = next[c.ship];
-    if (!Number.isInteger(c.slot) || c.slot < 0 || c.slot >= bp.length) return 'No such slot.';
+    // One place beyond the slots takes a part that sits outside the design, for good.
+    const outside = c.slot === hullOf(c.ship, me).slots;
+    if (!Number.isInteger(c.slot) || c.slot < 0 || (c.slot >= bp.length && !(outside && c.part && PARTS[c.part]?.external))) return 'No such slot.';
+    if (outside && bp[c.slot]) return `${PARTS[bp[c.slot]!]?.name ?? 'That part'} can't be replaced.`;
     bp[c.slot] = c.part;
   }
   for (const t of SHIP_TYPES) {
-    const problem = blueprintProblem(t, next[t], me.techs, me.ancientParts);
+    const problem = blueprintProblem(t, next[t], me.techs, me.ancientParts, me);
     if (problem) return problem;
   }
   const ancient = ancientPartsProblem(next, me.ancientParts);
@@ -848,13 +963,15 @@ function build(s: GameState, playerId: string, builds: { ship: ShipType | Struct
     if (!sector || sector.owner !== playerId) return 'You can only build in sectors you control.';
     if (b.ship === 'orbital' || b.ship === 'monolith') {
       const st = STRUCTURES[b.ship];
-      if (!me.techs.includes(st.tech)) return `${st.name}s need the ${TECHS[st.tech]?.name ?? st.name} tech first.`;
+      if (!me.techs.includes(st.tech)) return `${st.name}s need the ${techDef(st.tech, me)?.name ?? st.name} tech first.`;
       const twice = builds.filter((x) => x.ship === b.ship && x.q === b.q && x.r === b.r).length > 1;
       if (twice || sector.structures.includes(b.ship)) return `A sector holds at most one ${st.name}.`;
-      cost += st.cost;
+      cost += structureCost(me, b.ship);
       continue;
     }
     if (!SHIP_TYPES.includes(b.ship)) return 'Unknown ship type.';
+    const needs = SHIP_TECH[b.ship];
+    if (needs && !me.techs.includes(needs)) return `${SHIP_CLASSES[b.ship].name}s need the ${techDef(needs, me)?.name ?? 'right'} tech first.`;
     const have = s.ships.filter((x) => x.owner === playerId && x.type === b.ship).length;
     const adding = builds.filter((x) => x.ship === b.ship).length;
     if (have + adding > SHIP_CLASSES[b.ship].limit) return `You can have at most ${SHIP_CLASSES[b.ship].limit} ${SHIP_CLASSES[b.ship].name}s.`;
@@ -890,18 +1007,25 @@ function moveShips(s: GameState, playerId: string, moves: { shipId: string; path
   if (!Array.isArray(moves) || moves.length === 0) return 'Choose a ship to move.';
   if (moves.length > limit) return `${me.passed ? 'A reaction' : 'Move'} makes at most ${limit} move${limit === 1 ? '' : 's'}.`;
   const work = structuredClone(s.ships);
-  const board = { sectors: s.sectors, ships: work, players: s.players };
+  const board = { sectors: s.sectors, ships: work, players: s.players, edition: s.edition };
   for (const m of moves) {
     const ship = work.find((x) => x.id === m.shipId);
     if (!ship || ship.owner !== playerId) return 'You can only move your own ships.';
-    const range = shipStats(s, ship).move;
+    const { move: range, jump } = shipStats(s, ship);
+    let jumped = !jump;
+    if (range === 0) return 'That ship can\'t move.';
     if (!Array.isArray(m.path) || m.path.length === 0) return 'Choose where to move.';
     if (m.path.length > range) return `That ship moves at most ${range}.`;
     if (unpinnedCount(board, ship, playerId) <= 0) return 'That ship is pinned by enemy ships.';
     let here = sectorAt(s, ship);
     for (let i = 0; i < m.path.length; i++) {
       const step = m.path[i]!;
-      const next = here && connectedNeighbors(s, here).find((n) => n.q === step.q && n.r === step.r);
+      let next = here && neighborsFor(s, here, playerId).find((n) => n.q === step.q && n.r === step.r);
+      // A Blink Drive crosses one edge without a wormhole.
+      if (here && !next && !jumped && directionTo(here, step) >= 0) {
+        next = sectorAt(s, step);
+        jumped = true;
+      }
       if (!here || !next) return 'Ships move one wormhole connection at a time.';
       if (i < m.path.length - 1 && hostileShipsAt(board, next, playerId).length > 0) return 'Ships must stop when they meet enemy ships.';
       here = next;
@@ -987,6 +1111,7 @@ function advanceTurn(s: GameState): void {
 
 /** Can't pay upkeep, but could still trade or give something up. */
 export function isShortOnUpkeep(s: Pick<GameState, 'sectors'>, p: Player): boolean {
+  if (p.eliminated) return false;
   if (upkeepBalance(p) >= 0) return false;
   const canTrade = p.storage.science >= tradeRate(p) || p.storage.materials >= tradeRate(p);
   const canGiveUp = s.sectors.some((x) => x.owner === p.id);
@@ -996,6 +1121,9 @@ export function isShortOnUpkeep(s: Pick<GameState, 'sectors'>, p: Player): boole
 /** Everyone has passed: fight, then start upkeep. Upkeep waits only for players who can't pay. */
 function endRound(s: GameState): void {
   runCombatPhase(s);
+  if (s.edition !== 1) {
+    for (const p of s.players) if (!p.eliminated && !s.ships.some((x) => x.owner === p.id) && !s.sectors.some((x) => x.owner === p.id)) eliminate(s, p, 'has no ships or sectors left');
+  }
   awardGuardedDiscoveries(s);
   s.phase = 'upkeep';
   s.upkeepPending = s.players.filter((p) => isShortOnUpkeep(s, p)).map((p) => p.id);
@@ -1018,42 +1146,69 @@ function refreshUpkeep(s: GameState): void {
 /** Pay upkeep, collect science and materials, clean up, then the next round (or the end). */
 function finishRound(s: GameState): void {
   for (const p of [...s.players].sort((a, b) => a.seat - b.seat)) {
+    if (p.eliminated) continue;
     const cost = upkeep(p);
-    // Only someone with nothing left to trade or give up can still be short: they end at 0.
-    p.storage.money = Math.max(0, upkeepBalance(p));
+    // Only someone with nothing left to trade or give up can still be short.
+    const left = upkeepBalance(p);
+    p.storage.money = Math.max(0, left);
     s.log.push({ round: s.round, text: `Upkeep: ${p.name} paid ${cost} and has ${p.storage.money} money.` });
+    if (left < 0 && s.edition !== 1) eliminate(s, p, 'could not pay upkeep');
   }
   for (const p of s.players) {
-    p.storage.science += production(p, 'science');
-    p.storage.materials += production(p, 'materials');
+    if (!p.eliminated) {
+      p.storage.science += production(p, 'science');
+      p.storage.materials += production(p, 'materials');
+    }
+    // Destroyed population returns to the tracks, after production.
+    for (const r of RESOURCES) p.populationOnTrack[r] += p.graveyard?.[r] ?? 0;
+    delete p.graveyard;
     p.discsOnTrack += p.discsOnActions;
     p.discsOnActions = 0;
     p.colonyShips = speciesOf(p).colonyShips;
-    p.passed = false;
-    p.reactions = true;
+    p.passed = !!p.eliminated;
+    p.reactions = !p.eliminated;
   }
   s.phase = 'actions';
   s.upkeepPending = [];
-  const draw = s.techBag.splice(0, TECH_ROUND_DRAW[s.players.length] ?? 4);
-  s.techMarket = [...s.techMarket, ...draw].sort();
+  const next = drawTechs(s.techBag, s.players.length, 'round', s.edition);
+  s.techBag = next.bag;
+  s.techMarket = [...s.techMarket, ...next.drawn].sort();
   s.scoreHistory = [...(s.scoreHistory ?? []), scores(s)];
 
-  if (s.round >= ROUNDS) {
+  const alive = s.players.filter((p) => !p.eliminated);
+  if (s.round >= ROUNDS || alive.length < 2) {
     finish(s);
     return;
   }
   s.round += 1;
   s.activeSeat = s.firstPasserSeat ?? 0;
+  while (!alive.some((p) => p.seat === s.activeSeat)) s.activeSeat = (s.activeSeat + 1) % s.players.length;
   s.firstPasserSeat = null;
   s.log.push({ round: s.round, text: `Round ${s.round} begins.` });
+}
+
+/** Out of the game: their ships and sectors are gone, their points stay. */
+function eliminate(s: GameState, p: Player, why: string): void {
+  p.eliminated = true;
+  s.ships = s.ships.filter((x) => x.owner !== p.id);
+  for (const sec of s.sectors) {
+    if (sec.owner !== p.id) continue;
+    releaseSector(sec, p);
+    p.discsOnTrack += 1;
+  }
+  s.proposals = s.proposals.filter((x) => x.from !== p.id && x.to !== p.id);
+  s.log.push({ round: s.round, text: `${p.name} ${why}, and is out of the game.` });
 }
 
 /** Most VP wins; a tie goes to the most resources left (money + science + materials). */
 function finish(s: GameState): void {
   s.status = 'finished';
   const sc = scores(s);
-  const best = Math.max(...Object.values(sc));
-  const tied = s.players.filter((p) => sc[p.id] === best);
+  // Whoever is still in the game comes before whoever dropped out.
+  const alive = s.players.filter((p) => !p.eliminated);
+  const field = alive.length ? alive : s.players;
+  const best = Math.max(...field.map((p) => sc[p.id]!));
+  const tied = field.filter((p) => sc[p.id] === best);
   const wealth = (p: Player) => p.storage.money + p.storage.science + p.storage.materials;
   const richest = Math.max(...tied.map(wealth));
   s.winnerIds = tied.filter((p) => wealth(p) === richest).map((p) => p.id);
@@ -1062,9 +1217,15 @@ function finish(s: GameState): void {
   s.log.push({ round: s.round, text: `Game over. Winner: ${names.join(' and ')} with ${best} VP${tieNote}.` });
 }
 
-/** Rare techs that do something the moment they are gained, by research or for free. */
+/** Techs that do something the moment they are gained, by research or for free. */
 function applyInstantTech(s: GameState, me: Player, id: string): void {
   if (id === 'quantum-grid') me.discsOnTrack += 2;
+  if (id === 'automation') me.discsOnTrack += 1;
+  if (id === 'relic-key') {
+    const n = s.sectors.filter((x) => x.owner === me.id && tile(x.tileId).relic).length;
+    me.relics = (me.relics ?? 0) + n;
+    s.log.push({ round: s.round, text: `${me.name} opened ${n} relic${n === 1 ? '' : 's'}.` });
+  }
   if (id === 'xeno-archive') {
     const found = s.discoveryBag.shift();
     const home = s.sectors.find((x) => x.kind === 'home' && x.owner === me.id) ?? s.sectors[0]!;
@@ -1073,6 +1234,21 @@ function applyInstantTech(s: GameState, me: Player, id: string): void {
       s.log.push({ round: s.round, text: `${me.name} found a discovery in the Xeno Archive.` });
     }
   }
+}
+
+/** What one relic pays out with the Relic Key. */
+export const RELIC_REWARD = 5;
+
+function claimRelic(s: GameState, playerId: string, resource: Resource): string | null {
+  if (s.status !== 'playing') return 'The game is not running.';
+  const me = findPlayer(s, playerId);
+  if (!me?.relics) return 'You have no relics to open.';
+  if (!RESOURCES.includes(resource)) return 'Unknown resource.';
+  me.relics -= 1;
+  me.storage[resource] += RELIC_REWARD;
+  s.log.push({ round: s.round, text: `${me.name} took ${RELIC_REWARD} ${resource} from a relic.` });
+  if (s.phase === 'upkeep') refreshUpkeep(s);
+  return null;
 }
 
 // ---- Diplomacy ---------------------------------------------------------------------------
@@ -1088,8 +1264,9 @@ export function inRelations(a: Pick<Player, 'id' | 'ambassadors'>, b: Pick<Playe
   return (a.ambassadors ?? []).some((x) => x.from === b.id) || (b.ambassadors ?? []).some((x) => x.from === a.id);
 }
 
+/** Room for one more ambassador, on a space of its own or among the reputation tiles. */
 function freeSlots(p: Player): number {
-  return speciesOf(p).reputationSlots - p.reputation.length - p.ambassadors.length;
+  return reputationRoom({ ...p, ambassadors: [...p.ambassadors, { from: '', cube: 'money' }] }) - p.reputation.length + 1;
 }
 
 /**
@@ -1192,8 +1369,8 @@ export function awardGuardedDiscoveries(s: GameState): void {
     const winnerId = sector.owner ?? (fleets.length === 1 ? fleets[0] : null);
     const winner = winnerId ? findPlayer(s, winnerId) : undefined;
     if (!winner) continue;
-    // Guards still there keep it, unless they are the winner's allies.
-    if (here.some((x) => x.type === null && !friendly(s, winner.id, x.owner))) continue;
+    // Guards still there keep it, even from an ally.
+    if (here.some((x) => x.type === null && (s.edition !== 1 || !friendly(s, winner.id, x.owner)))) continue;
     takeDiscovery(s, winner, sector);
     s.log.push({ round: s.round, text: `${winner.name} found a discovery in a ${sector.vp} VP sector.` });
   }
@@ -1232,13 +1409,20 @@ function applyReward(s: GameState, me: Player, found: { id: string; q: number; r
     case 'resource':
       me.storage[reward.resource] += reward.amount;
       return null;
+    case 'supplies':
+      for (const r of RESOURCES) me.storage[r] += reward[r];
+      return null;
     case 'tech': {
-      const options = s.techMarket.filter((id) => !me.techs.includes(id)).sort((a, b) => techCost(a, me.techs) - techCost(b, me.techs) || a.localeCompare(b));
+      const classic = s.edition === 1;
+      const price = (id: string) => (classic ? techCost(id, me) : techDef(id, me)!.cost);
+      const options = s.techMarket
+        .filter((id) => !me.techs.includes(id) && (classic || (techDef(id, me)!.category !== 'rare' && trackChoices(id, me).length > 0)))
+        .sort((a, b) => price(a) - price(b) || a.localeCompare(b));
       const pick = options[0];
       if (!pick) return 'There is no tech on the market you lack. Keep it for VP instead.';
       me.techs.push(pick);
       s.techMarket.splice(s.techMarket.indexOf(pick), 1);
-      s.log.push({ round: s.round, text: `${me.name} learned ${TECHS[pick]!.name} from an Ancient Library.` });
+      s.log.push({ round: s.round, text: `${me.name} learned ${techDef(pick, me)!.name} from an Ancient Library.` });
       applyInstantTech(s, me, pick);
       return null;
     }
@@ -1258,6 +1442,7 @@ function applyReward(s: GameState, me: Player, found: { id: string; q: number; r
       if (!there || there.owner !== me.id) return 'You need to control the sector it was found in. Take it first, or keep it for VP.';
       if (there.structures.includes(reward.structure)) return `That sector already has a ${STRUCTURES[reward.structure].name}.`;
       placeStructure(there, reward.structure);
+      me.storage.materials += reward.materials ?? 0;
       return null;
     }
   }

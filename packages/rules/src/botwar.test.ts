@@ -117,7 +117,7 @@ test('bots set their own retreat orders; a person on autopilot keeps theirs', ()
 
 test('bots fight each other in whole games, and none of them turns traitor', () => {
   let battles = 0;
-  for (const seed of [21, 22, 23]) {
+  for (const seed of [21, 22, 23, 24, 25]) {
     let s = createGame('g', seed);
     s = must(s, 'h', { type: 'join', name: 'H' });
     for (let i = 0; i < 3; i++) s = must(s, 'h', { type: 'addBot' });
@@ -133,5 +133,5 @@ test('bots fight each other in whole games, and none of them turns traitor', () 
     assert.equal(s.traitor, null, `seed ${seed}`);
     battles += seen.size;
   }
-  assert.ok(battles >= 6, `players should fight each other (${battles} battles in 3 games)`);
+  assert.ok(battles >= 8, `players should fight each other (${battles} battles in 5 games)`);
 });
