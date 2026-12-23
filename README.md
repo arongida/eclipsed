@@ -72,7 +72,9 @@ The map zooms with the mouse wheel, a pinch or the + / − buttons, pans by drag
 
 Hover over any sector to see who holds it, its planets (and which tech an advanced one needs), structures, a waiting discovery, and every fleet there with its initiative, hull, targeting, shields and guns. When a game ends, a summary shows the winner, everyone's VP round by round as a chart, where the points came from, and a few highlights; it can be reopened from the panel.
 
-Sound effects are synthesised in the browser with the Web Audio API (`apps/client/src/sound.ts`), so there are no audio files: a chime for your turn and each new round, clicks, cubes and discs landing, ships warping and being built, discoveries, and lasers, hits and explosions in battle replays. **Sound: on/off** under the tools mutes them, remembered per browser.
+Sound effects are synthesised in the browser with the Web Audio API (`apps/client/src/sound.ts`), so there are no audio files: a chime for your turn and each new round, clicks, cubes and discs landing, ships warping and being built, discoveries, and lasers, hits and explosions in battle replays. **Mute effects** under the tools turns them off, remembered per browser.
+
+The background music is original too: three slow synth pieces, composed and rendered by `python3 tools/music/generate.py` (numpy, scipy and ffmpeg) into `apps/client/public/music/`. Chords, tunes and instruments are all written out in that script. The game plays them in a shuffled order with a pause in between, starting at the first click, and stops while the tab is hidden. **Mute music** turns them off separately from the effects.
 
 Changes animate so you can follow them: cubes fly between your population tracks and planets, influence discs between your track and sectors, ships glide along their moves, resource changes float up by your storage, and a banner marks your turn, a new round or an upkeep you have to settle. The research market is colour-coded by branch (military red, grid green, nano blue) with your track and discounts; the shipyard shows each design's stats and energy and lets you click a slot, then a part.
 

@@ -69,6 +69,7 @@ import {
   type StructureKind,
 } from '@eclipsed/rules';
 import { sound, type Sfx } from '../sound';
+import { music } from '../music';
 import { Starfield } from '../Starfield';
 import { OrdersDialog, ResearchDialog, SpeciesDialog, UpgradeDialog, gunSummary, speciesStyle, techUse } from '../dialogs';
 import { BattleDialog, kindName } from '../battle-dialog';
@@ -1123,7 +1124,7 @@ export class GameScene extends Phaser.Scene {
     if (me) tools.push({ label: 'Notifications', onClick: () => this.openNotifications(v), kind: 'secondary' });
     tools.push({
       // Labels say what a click does, so a muted game reads as "turn it on".
-      label: sound.muted ? 'Turn sound on' : sound.ready ? 'Mute sound' : 'Sound: tap to start',
+      label: sound.muted ? 'Turn effects on' : sound.ready ? 'Mute effects' : 'Sound: tap to start',
       kind: sound.muted ? 'primary' : 'secondary',
       onClick: () => {
         // A tap on "tap to start" wakes the audio (that click is the gesture) and plays a test chime.
@@ -1136,6 +1137,14 @@ export class GameScene extends Phaser.Scene {
         }
         sound.setMuted(!sound.muted);
         if (!sound.muted) this.time.delayedCall(150, () => sound.play('turn'));
+        this.redraw();
+      },
+    });
+    tools.push({
+      label: music.on ? 'Mute music' : 'Turn music on',
+      kind: music.on ? 'secondary' : 'primary',
+      onClick: () => {
+        music.setOn(!music.on);
         this.redraw();
       },
     });

@@ -46,6 +46,11 @@ class SoundBoard {
     return this.ctx?.state === 'running';
   }
 
+  /** The audio engine, once a click has made one. The music plays through it too. */
+  get context(): AudioContext | null {
+    return this.ctx;
+  }
+
   private unlock() {
     if (this.ready) return;
     const ctx = this.ensure();
